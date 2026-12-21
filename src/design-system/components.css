@@ -1,0 +1,620 @@
+/* ==========================================================================
+   ELOQUEST CENTRAL DESIGN SYSTEM — REUSABLE UI PRIMITIVES
+   ========================================================================== */
+
+/* --- Cards --- */
+.eq-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.eq-card--interactive {
+  cursor: pointer;
+}
+
+.eq-card--interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--eq-forest-500);
+}
+
+.eq-card--subtle {
+  background: var(--bg-surface-subtle);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Signature Deep Forest Editorial Card (References 2 & 3) */
+.eq-card--forest {
+  background: linear-gradient(155deg, var(--bg-hero) 0%, var(--bg-hero-deep) 100%);
+  color: var(--text-on-hero);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-hero);
+  position: relative;
+  overflow: hidden;
+}
+
+.eq-card--forest h1,
+.eq-card--forest h2,
+.eq-card--forest h3,
+.eq-card--forest h4 {
+  color: var(--text-on-hero);
+}
+
+/* --- Buttons --- */
+.eq-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  border-radius: var(--radius-pill);
+  padding: 11px 20px;
+  transition: transform var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+  white-space: nowrap;
+}
+
+.eq-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.eq-btn--sm {
+  font-size: var(--text-xs);
+  padding: 8px 14px;
+}
+
+.eq-btn--lg {
+  font-size: var(--text-base);
+  padding: 14px 26px;
+}
+
+.eq-btn--full {
+  width: 100%;
+}
+
+.eq-btn--primary {
+  background: var(--accent-primary);
+  color: var(--text-on-hero);
+  box-shadow: var(--shadow-sm);
+}
+
+.eq-btn--primary:hover:not(:disabled) {
+  background: var(--accent-primary-hover);
+  box-shadow: var(--shadow-md);
+}
+
+.eq-btn--coral {
+  background: var(--accent-coral);
+  color: var(--text-on-coral);
+  box-shadow: 0 6px 18px rgba(240, 146, 125, 0.35);
+}
+
+.eq-btn--coral:hover:not(:disabled) {
+  background: var(--accent-coral-hover);
+}
+
+.eq-btn--outline {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1.5px solid var(--border-subtle);
+}
+
+.eq-btn--outline:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+}
+
+/* Signature Full-Width Outlined Pill Inside Forest Card ("Play the game ->") */
+.eq-btn--hero-outline {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-on-hero);
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  justify-content: space-between;
+  padding: 15px 22px;
+  width: 100%;
+  font-size: var(--text-base);
+}
+
+.eq-btn--hero-outline:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: #ffffff;
+}
+
+.eq-btn--ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.eq-btn--ghost:hover:not(:disabled) {
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+}
+
+.eq-btn--danger {
+  background: rgba(214, 69, 69, 0.12);
+  color: var(--eq-blunder);
+  border: 1px solid rgba(214, 69, 69, 0.25);
+}
+
+.eq-btn--danger:hover:not(:disabled) {
+  background: rgba(214, 69, 69, 0.2);
+}
+
+/* Circular Outlined Icon Button (Signature Motif in References 2 & 3) */
+.eq-icon-circle {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1.25px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.eq-icon-circle:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+}
+
+.eq-icon-circle--active {
+  background: var(--accent-coral);
+  border-color: var(--accent-coral);
+  color: var(--text-on-coral);
+  box-shadow: 0 6px 16px rgba(240, 146, 125, 0.35);
+}
+
+.eq-icon-circle--active:hover {
+  background: var(--accent-coral-hover);
+  border-color: var(--accent-coral-hover);
+}
+
+.eq-icon-circle--sm {
+  width: 36px;
+  height: 36px;
+}
+
+.eq-icon-circle--on-hero {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: transparent;
+  color: var(--eq-forest-800);
+}
+
+/* --- Editorial Selector Pills (Beginner | Intermediate | Pro, Tutorials | History) --- */
+.eq-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1.25px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: all var(--duration-fast) var(--ease-out);
+  white-space: nowrap;
+}
+
+.eq-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.eq-pill--active {
+  background: var(--accent-coral);
+  border-color: var(--accent-coral);
+  color: var(--text-on-coral);
+  box-shadow: 0 4px 12px rgba(240, 146, 125, 0.32);
+}
+
+.eq-pill--active:hover {
+  background: var(--accent-coral-hover);
+  border-color: var(--accent-coral-hover);
+  color: var(--text-on-coral);
+}
+
+.eq-pill--forest {
+  background: var(--eq-forest-700);
+  border-color: var(--eq-forest-700);
+  color: var(--text-on-hero);
+}
+
+/* --- Badges & Stat Chips --- */
+.eq-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.eq-badge--forest {
+  background: var(--eq-forest-100);
+  color: var(--eq-forest-800);
+}
+
+[data-theme='dark'] .eq-badge--forest {
+  background: rgba(78, 128, 105, 0.25);
+  color: #a8d5be;
+}
+
+.eq-badge--coral {
+  background: var(--eq-coral-100);
+  color: var(--eq-coral-600);
+}
+
+[data-theme='dark'] .eq-badge--coral {
+  background: rgba(240, 146, 125, 0.2);
+  color: #f7b3a4;
+}
+
+.eq-badge--gold {
+  background: var(--eq-gold-100);
+  color: #8f670a;
+}
+
+[data-theme='dark'] .eq-badge--gold {
+  background: rgba(242, 201, 76, 0.18);
+  color: var(--eq-gold-400);
+}
+
+/* Golden Clock Pill (Reference 1) */
+.eq-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  font-weight: 700;
+  min-width: 84px;
+  justify-content: center;
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.eq-clock-pill--active {
+  background: var(--eq-gold-500);
+  color: var(--text-on-gold);
+  box-shadow: 0 4px 14px rgba(242, 201, 76, 0.35);
+}
+
+.eq-clock-pill--low {
+  background: var(--eq-blunder);
+  color: #ffffff;
+  animation: eqPulseSoft 0.8s infinite;
+}
+
+/* --- Form Inputs --- */
+.eq-input {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  transition: border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.eq-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px rgba(54, 89, 73, 0.14);
+}
+
+/* --- Progress Bar --- */
+.eq-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-subtle);
+  overflow: hidden;
+}
+
+.eq-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--eq-forest-600), var(--accent-coral));
+  transition: width var(--duration-slow) var(--ease-out);
+}
+
+/* --- Modal & Overlay --- */
+.eq-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.eq-modal-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  width: 100%;
+  max-width: 460px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 26px;
+  box-shadow: var(--shadow-lg);
+}
+
+/* --- Toasts --- */
+.eq-toast-stack {
+  position: fixed;
+  top: 78px;
+  right: 18px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: 340px;
+}
+
+.eq-toast {
+  pointer-events: auto;
+  padding: 11px 16px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.eq-toast--xp {
+  background: var(--eq-forest-700);
+  color: #ffffff;
+  border-color: var(--eq-forest-600);
+}
+
+.eq-toast--level {
+  background: var(--eq-gold-500);
+  color: var(--text-on-gold);
+  border-color: var(--eq-gold-600);
+}
+
+.eq-toast--error {
+  background: var(--eq-blunder);
+  color: #ffffff;
+  border-color: var(--eq-blunder);
+}
+
+/* --- Chessboard Primitive --- */
+.eq-board-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+  border: 2px solid var(--border-subtle);
+  user-select: none;
+  touch-action: none;
+  background: var(--board-dark);
+}
+
+.eq-board-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  width: 100%;
+  height: 100%;
+}
+
+.eq-sq {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.eq-sq--light {
+  background-color: var(--board-light);
+}
+
+.eq-sq--dark {
+  background-color: var(--board-dark);
+}
+
+.eq-sq--last {
+  box-shadow: inset 0 0 0 999px var(--board-last-move);
+}
+
+.eq-sq--selected {
+  box-shadow: inset 0 0 0 999px var(--board-selected);
+}
+
+.eq-sq--hint {
+  box-shadow: inset 0 0 0 3px var(--eq-brilliant), inset 0 0 0 999px var(--board-hint);
+}
+
+.eq-sq--check {
+  animation: eqKingCheck 1s infinite;
+}
+
+.eq-sq-coord-rank {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  opacity: 0.82;
+}
+
+.eq-sq-coord-file {
+  position: absolute;
+  bottom: 3px;
+  right: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  opacity: 0.82;
+}
+
+.eq-sq--light .eq-sq-coord-rank,
+.eq-sq--light .eq-sq-coord-file {
+  color: var(--board-coord-light);
+}
+
+.eq-sq--dark .eq-sq-coord-rank,
+.eq-sq--dark .eq-sq-coord-file {
+  color: var(--board-coord-dark);
+}
+
+.eq-piece-svg {
+  width: 86%;
+  height: 86%;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.28));
+  transition: transform 0.12s var(--ease-out);
+}
+
+.eq-sq:active .eq-piece-svg {
+  transform: scale(1.06);
+}
+
+.eq-move-dot {
+  width: 28%;
+  height: 28%;
+  border-radius: 50%;
+  background: rgba(22, 41, 33, 0.28);
+  pointer-events: none;
+}
+
+.eq-capture-ring {
+  position: absolute;
+  inset: 7%;
+  border-radius: 50%;
+  border: 5px solid rgba(22, 41, 33, 0.3);
+  pointer-events: none;
+}
+
+.eq-move-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  border: 2px solid var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  z-index: 12;
+  pointer-events: none;
+}
+
+.eq-board-svg-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.eq-drag-ghost {
+  position: fixed;
+  width: 64px;
+  height: 64px;
+  pointer-events: none;
+  z-index: 120;
+  transform: translate(-50%, -50%) scale(1.12);
+  filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.35));
+}
+
+/* --- Eval Bar --- */
+.eq-eval-vertical {
+  width: 30px;
+  border-radius: 12px;
+  background: #222b27;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.eq-eval-vertical-fill {
+  width: 100%;
+  background: #f5f7f4;
+  transition: height 0.5s var(--ease-out);
+}
+
+.eq-eval-vertical-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  z-index: 2;
+  padding: 4px 2px;
+}
+
+.eq-eval-horizontal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.eq-eval-horizontal-track {
+  flex: 1;
+  height: 11px;
+  border-radius: var(--radius-pill);
+  background: #222b27;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.eq-eval-horizontal-fill {
+  height: 100%;
+  background: #f5f7f4;
+  transition: width 0.5s var(--ease-out);
+}

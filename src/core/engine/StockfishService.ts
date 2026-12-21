@@ -1,0 +1,309 @@
+import { assetUrl } from '../utils/assets';
+import type {
+  EngineAnalysisResult,
+  EngineLine,
+  PieceColor,
+} from '../storage/types';
+import { parseBestMoveLine, parseInfoLine } from './UciParser';
+
+export type EngineStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+export interface AnalyzeOptions {
+  fen: string;
+  depth?: number;
+  movetimeMs?: number;
+  multiPV?: number;
+  elo?: number; // When set, configures UCI_LimitStrength + UCI_Elo
+  skillLevel?: number; // 0..20
+  onUpdate?: (lines: EngineLine[], depth: number) => void;
+}
+
+interface ActiveRequest {
+  fen: string;
+  turn: PieceColor;
+  linesMap: Map<number, EngineLine>;
+  maxDepth: number;
+  onUpdate?: (lines: EngineLine[], depth: number) => void;
+  resolve: (result: EngineAnalysisResult) => void;
+  reject: (err: Error) => void;
+  timeoutId: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Client-side Stockfish 19 WASM Web Worker Manager.
+ * Runs completely in-browser with zero backend dependency, serializing UCI
+ * requests cleanly and supporting instant cancellation & ELO calibration.
+ */
+class StockfishClient {
+  private worker: Worker | null = null;
+  private status: EngineStatus = 'idle';
+  private initPromise: Promise<void> | null = null;
+  private statusListeners = new Set<(status: EngineStatus) => void>();
+  private queue: Array<() => Promise<void>> = [];
+  private processingQueue = false;
+  private activeRequest: ActiveRequest | null = null;
+  private readyResolver: (() => void) | null = null;
+
+  getStatus(): EngineStatus {
+    return this.status;
+  }
+
+  subscribeStatus(listener: (status: EngineStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    listener(this.status);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  private setStatus(next: EngineStatus): void {
+    this.status = next;
+    this.statusListeners.forEach((fn) => fn(next));
+  }
+
+  async init(): Promise<void> {
+    if (this.status === 'ready' && this.worker) return;
+    if (this.initPromise) return this.initPromise;
+
+    this.setStatus('loading');
+
+    this.initPromise = new Promise<void>((resolve, reject) => {
+      try {
+        if (typeof Worker === 'undefined') {
+          throw new Error('Web Workers are not supported in this browser.');
+        }
+
+        const workerUrl = assetUrl('engine/stockfish-19-lite-single.js');
+        const worker = new Worker(workerUrl);
+        this.worker = worker;
+
+        let uciReady = false;
+        const bootTimeout = setTimeout(() => {
+          if (!uciReady) {
+            this.setStatus('error');
+            reject(new Error('Stockfish initialization timed out'));
+          }
+        }, 15000);
+
+        worker.onmessage = (event: MessageEvent) => {
+          const line =
+            typeof event.data === 'string' ? event.data : String(event.data);
+          this.handleEngineLine(line);
+
+          if (line.trim() === 'uciok' && !uciReady) {
+            worker.postMessage('isready');
+          } else if (line.trim() === 'readyok') {
+            if (!uciReady) {
+              uciReady = true;
+              clearTimeout(bootTimeout);
+              this.setStatus('ready');
+              resolve();
+            }
+            if (this.readyResolver) {
+              const r = this.readyResolver;
+              this.readyResolver = null;
+              r();
+            }
+          }
+        };
+
+        worker.onerror = (err) => {
+          clearTimeout(bootTimeout);
+          this.setStatus('error');
+          if (!uciReady) {
+            reject(new Error(err.message || 'Stockfish worker error'));
+          }
+        };
+
+        worker.postMessage('uci');
+      } catch (err) {
+        this.setStatus('error');
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+
+    return this.initPromise;
+  }
+
+  private handleEngineLine(rawLine: string): void {
+    const line = rawLine.trim();
+    if (!this.activeRequest) return;
+
+    const info = parseInfoLine(line, this.activeRequest.turn);
+    if (info) {
+      this.activeRequest.linesMap.set(info.multipv, info);
+      if (info.depth > this.activeRequest.maxDepth) {
+        this.activeRequest.maxDepth = info.depth;
+      }
+      if (this.activeRequest.onUpdate) {
+        const sorted = this.getSortedLines(this.activeRequest.linesMap);
+        this.activeRequest.onUpdate(sorted, this.activeRequest.maxDepth);
+      }
+      return;
+    }
+
+    const best = parseBestMoveLine(line);
+    if (best) {
+      const req = this.activeRequest;
+      this.activeRequest = null;
+      clearTimeout(req.timeoutId);
+      const sorted = this.getSortedLines(req.linesMap);
+      req.resolve({
+        fen: req.fen,
+        bestMove: best.bestMove,
+        ponder: best.ponder,
+        depth: req.maxDepth,
+        lines: sorted,
+      });
+    }
+  }
+
+  private getSortedLines(map: Map<number, EngineLine>): EngineLine[] {
+    return Array.from(map.values()).sort((a, b) => a.multipv - b.multipv);
+  }
+
+  private send(cmd: string): void {
+    this.worker?.postMessage(cmd);
+  }
+
+  private waitForReady(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.readyResolver = resolve;
+      this.send('isready');
+      setTimeout(() => {
+        if (this.readyResolver === resolve) {
+          this.readyResolver = null;
+          resolve();
+        }
+      }, 1500);
+    });
+  }
+
+  stopCurrent(): void {
+    if (this.activeRequest) {
+      this.send('stop');
+    }
+  }
+
+  /**
+   * Queues a Stockfish search/analysis request so concurrent UI requests
+   * never interleave UCI stdout lines.
+   */
+  analyze(options: AnalyzeOptions): Promise<EngineAnalysisResult> {
+    return new Promise<EngineAnalysisResult>((resolve, reject) => {
+      const task = async () => {
+        try {
+          await this.init();
+          if (!this.worker) throw new Error('Stockfish unavailable');
+
+          const parts = options.fen.trim().split(/\s+/);
+          const turn: PieceColor = parts[1] === 'b' ? 'b' : 'w';
+          const multiPV = Math.max(1, Math.min(4, options.multiPV ?? 1));
+
+          this.send(`setoption name MultiPV value ${multiPV}`);
+
+          if (typeof options.elo === 'number') {
+            // Stockfish UCI_Elo valid range is 1320..3190; for lower tiers combine Skill Level + shallow depth.
+            if (options.elo >= 1320) {
+              const clamped = Math.min(3190, Math.round(options.elo));
+              this.send('setoption name UCI_LimitStrength value true');
+              this.send(`setoption name UCI_Elo value ${clamped}`);
+            } else {
+              this.send('setoption name UCI_LimitStrength value false');
+              const skill = Math.max(
+                0,
+                Math.min(20, options.skillLevel ?? Math.round(((options.elo - 400) / 1000) * 6)),
+              );
+              this.send(`setoption name Skill Level value ${skill}`);
+            }
+          } else {
+            this.send('setoption name UCI_LimitStrength value false');
+            this.send('setoption name Skill Level value 20');
+          }
+
+          await this.waitForReady();
+          this.send(`position fen ${options.fen}`);
+
+          const result = await new Promise<EngineAnalysisResult>((res, rej) => {
+            const maxWait = (options.movetimeMs ?? 8000) + 7000;
+            const timeoutId = setTimeout(() => {
+              if (this.activeRequest?.resolve === res) {
+                this.send('stop');
+              }
+            }, maxWait);
+
+            this.activeRequest = {
+              fen: options.fen,
+              turn,
+              linesMap: new Map(),
+              maxDepth: 0,
+              onUpdate: options.onUpdate,
+              resolve: res,
+              reject: rej,
+              timeoutId,
+            };
+
+            if (options.movetimeMs) {
+              this.send(`go movetime ${options.movetimeMs}`);
+            } else {
+              const depth = Math.max(1, Math.min(20, options.depth ?? 12));
+              this.send(`go depth ${depth}`);
+            }
+          });
+
+          resolve(result);
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+
+      this.queue.push(task);
+      void this.drainQueue();
+    });
+  }
+
+  /**
+   * Computes a calibrated bot reply for a target ELO (600..2400).
+   */
+  async getBotMove(fen: string, targetElo: number): Promise<EngineAnalysisResult> {
+    if (targetElo <= 700) {
+      return this.analyze({ fen, depth: 2, elo: targetElo, skillLevel: 0, multiPV: 1 });
+    }
+    if (targetElo <= 1050) {
+      return this.analyze({ fen, depth: 4, elo: targetElo, skillLevel: 3, multiPV: 1 });
+    }
+    if (targetElo <= 1450) {
+      return this.analyze({ fen, depth: 7, elo: Math.max(1320, targetElo), multiPV: 1 });
+    }
+    if (targetElo <= 1850) {
+      return this.analyze({ fen, depth: 10, elo: targetElo, multiPV: 1 });
+    }
+    return this.analyze({ fen, depth: 13, elo: targetElo, multiPV: 1 });
+  }
+
+  newGame(): void {
+    if (this.worker && this.status === 'ready') {
+      this.send('ucinewgame');
+    }
+  }
+
+  private async drainQueue(): Promise<void> {
+    if (this.processingQueue) return;
+    this.processingQueue = true;
+    while (this.queue.length > 0) {
+      const next = this.queue.shift();
+      if (next) {
+        await next();
+      }
+    }
+    this.processingQueue = false;
+  }
+
+  terminate(): void {
+    this.stopCurrent();
+    this.worker?.terminate();
+    this.worker = null;
+    this.initPromise = null;
+    this.setStatus('idle');
+  }
+}
+
+export const stockfishService = new StockfishClient();

@@ -1,0 +1,179 @@
+/* ==========================================================================
+   ELOQUEST CENTRAL DESIGN SYSTEM — TOKENS
+   Editorial Forest & Coral Aesthetic (Default Light) + Obsidian Pine (Dark)
+   ========================================================================== */
+
+:root {
+  /* Brand Palette — Inspired by Editorial Chess Academy References */
+  --eq-forest-950: #162921;
+  --eq-forest-900: #1f3b2f;
+  --eq-forest-800: #2a4c3d;
+  --eq-forest-700: #365949;
+  --eq-forest-600: #426d5a;
+  --eq-forest-500: #54856f;
+  --eq-forest-200: #c8dad1;
+  --eq-forest-100: #e5eee9;
+  --eq-forest-50: #f2f6f4;
+
+  /* Signature Warm Terracotta Coral Accent */
+  --eq-coral-600: #dc745e;
+  --eq-coral-500: #f0927d;
+  --eq-coral-400: #f5ab9a;
+  --eq-coral-100: #fdebe7;
+
+  /* Warm Medal & Clock Gold (Reference 1 Score & Timers) */
+  --eq-gold-600: #c9971c;
+  --eq-gold-500: #f2c94c;
+  --eq-gold-400: #f7d978;
+  --eq-gold-100: #fef6db;
+
+  /* Semantic Move & Status Palette */
+  --eq-brilliant: #0ea5a4;
+  --eq-best: #2f855a;
+  --eq-good: #54856f;
+  --eq-inaccuracy: #d9822b;
+  --eq-mistake: #e06d3b;
+  --eq-blunder: #d64545;
+
+  /* Surface & Text Tokens (Light Editorial Default) */
+  --bg-canvas: #f8faf8;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #eff4f1;
+  --bg-surface-hover: #e7efe9;
+  --bg-hero: #365949;
+  --bg-hero-deep: #244034;
+  --bg-highlight-row: #e5eee9;
+  --text-highlight-row: #1a2c24;
+  --bg-glass: rgba(255, 255, 255, 0.88);
+  --bg-overlay: rgba(22, 41, 33, 0.62);
+
+  --text-primary: #1a2c24;
+  --text-secondary: #4e645a;
+  --text-muted: #768b81;
+  --text-on-hero: #f7faf8;
+  --text-on-hero-muted: rgba(247, 250, 248, 0.78);
+  --text-on-coral: #ffffff;
+  --text-on-gold: #1f2b25;
+
+  --border-subtle: #dbe4df;
+  --border-strong: #365949;
+  --border-on-hero: rgba(255, 255, 255, 0.28);
+
+  /* Accent Aliases */
+  --accent-primary: var(--eq-forest-700);
+  --accent-primary-hover: var(--eq-forest-800);
+  --accent-coral: var(--eq-coral-500);
+  --accent-coral-hover: var(--eq-coral-600);
+  --accent-gold: var(--eq-gold-500);
+
+  /* Typography */
+  --font-display: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Type Scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.96875rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+
+  /* Spacing & Radii */
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 30px;
+  --radius-pill: 9999px;
+
+  /* Shadows — Tactile Editorial Elevation */
+  --shadow-xs: 0 1px 2px rgba(22, 41, 33, 0.05);
+  --shadow-sm: 0 4px 12px rgba(22, 41, 33, 0.06);
+  --shadow-md: 0 10px 28px rgba(22, 41, 33, 0.09);
+  --shadow-lg: 0 20px 48px rgba(22, 41, 33, 0.14);
+  --shadow-hero: 0 18px 36px rgba(38, 68, 55, 0.24);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-fast: 150ms;
+  --duration-med: 260ms;
+  --duration-slow: 450ms;
+
+  /* Layout Metrics */
+  --sidebar-width: 268px;
+  --topbar-height: 68px;
+  --bottomnav-height: 78px;
+
+  /* Default Chessboard Theme: Editorial Forest */
+  --board-light: #eef2e6;
+  --board-dark: #4b7360;
+  --board-coord-light: #4b7360;
+  --board-coord-dark: #eef2e6;
+  --board-selected: rgba(240, 146, 125, 0.62);
+  --board-last-move: rgba(242, 201, 76, 0.44);
+  --board-hint: rgba(14, 165, 164, 0.45);
+}
+
+/* Obsidian Pine Dark Theme (Inspired by Reference 1's High-Contrast Night Mode) */
+[data-theme='dark'] {
+  --bg-canvas: #0e1613;
+  --bg-surface: #16221d;
+  --bg-surface-subtle: #1d2d27;
+  --bg-surface-hover: #243831;
+  --bg-hero: #274538;
+  --bg-hero-deep: #1a3027;
+  --bg-highlight-row: rgba(78, 128, 105, 0.32);
+  --text-highlight-row: #f1f6f3;
+  --bg-glass: rgba(22, 34, 29, 0.88);
+  --bg-overlay: rgba(6, 12, 10, 0.78);
+
+  --text-primary: #f1f6f3;
+  --text-secondary: #a9bdb3;
+  --text-muted: #789185;
+  --text-on-hero: #f7faf8;
+  --text-on-hero-muted: rgba(241, 246, 243, 0.78);
+
+  --border-subtle: #283c34;
+  --border-strong: #527e6a;
+  --border-on-hero: rgba(255, 255, 255, 0.22);
+
+  --accent-primary: #4e8069;
+  --accent-primary-hover: #5e967c;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.52);
+  --shadow-hero: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+/* Curated Chessboard Themes */
+.board-theme-forest {
+  --board-light: #eef2e6;
+  --board-dark: #4b7360;
+  --board-coord-light: #4b7360;
+  --board-coord-dark: #eef2e6;
+}
+
+.board-theme-walnut {
+  --board-light: #f0dfc8;
+  --board-dark: #9c6b47;
+  --board-coord-light: #8d5c39;
+  --board-coord-dark: #f0dfc8;
+}
+
+.board-theme-slate {
+  --board-light: #e4e9ed;
+  --board-dark: #5b7183;
+  --board-coord-light: #5b7183;
+  --board-coord-dark: #e4e9ed;
+}
+
+.board-theme-obsidian {
+  --board-light: #b9c4be;
+  --board-dark: #25362f;
+  --board-coord-light: #25362f;
+  --board-coord-dark: #b9c4be;
+}
