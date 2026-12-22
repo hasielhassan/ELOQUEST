@@ -1,0 +1,61 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "eloquest",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/privacy", "/terms"]
+  },
+  "routes": [
+    {
+      "pattern": "eloquest.hasielhassan.com",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "eloquest-db",
+      "database_id": "00672da9-ae45-4d40-b7ef-9218935617fb",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MATCH_ROOM",
+        "class_name": "MatchRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MatchRoom"]
+    }
+  ],
+  "triggers": {
+    // Weekly Sunday 03:00 UTC auto-prune of inactive cloud accounts (>18 months)
+    "crons": ["0 3 * * 0"]
+  },
+  "vars": {
+    "APP_ORIGIN": "https://eloquest.hasielhassan.com",
+    "PRIVACY_CONTACT_EMAIL": "privacy@hasielhassan.com"
+  }
+}

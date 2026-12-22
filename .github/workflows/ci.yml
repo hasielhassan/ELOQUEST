@@ -36,6 +36,9 @@ jobs:
       - name: Run linter
         run: npm run lint
 
+      - name: Type-check Cloudflare Worker & Durable Objects
+        run: npm run typecheck:worker
+
       - name: Build production PWA
         env:
           VITE_BASE_PATH: /

@@ -1,66 +1,86 @@
 # ELOQUEST Deployment Guide
 
-## Recommended Platform: Cloudflare Pages (`eloquest.hasielhassan.com`)
+## Recommended Platform: Cloudflare Workers + Static Assets + D1 + Durable Objects (`eloquest.hasielhassan.com`)
 
-Between **Cloudflare Pages (Free Tier)** and **GitHub Pages (Free Tier)**, **Cloudflare Pages at `eloquest.hasielhassan.com`** is strongly recommended for this PWA:
-
-| Feature | Cloudflare Pages (`eloquest.hasielhassan.com`) | GitHub Pages (`hasielhassan.com/ELOQUEST/`) |
-| --- | --- | --- |
-| **PWA Scope & Installability** | Clean root scope (`/`) — zero subpath conflicts with other apps on `hasielhassan.com` | Subpath scope (`/ELOQUEST/`) — requires matching `VITE_BASE_PATH=/ELOQUEST/` |
-| **Custom Headers (`_headers`)** | Supported natively (`application/wasm`, immutable cache for Stockfish WASM, `no-cache` for `sw.js`) | Not customizable |
-| **Bandwidth & Edge CDN** | Unlimited free bandwidth on Cloudflare's global edge network | Soft 100 GB/month limit |
-| **Preview Deployments** | Automatic unique URL per Pull Request | Single live environment |
-
-Both options are fully configured and ready to use out of the box!
+ELOQUEST is engineered as **offline-first with optional cloud capabilities**:
+- **Offline / Static Fallback** works 100% client-side with Stockfish 19 WASM, self-hosted fonts, local storage, and JSON backups.
+- **Full-Stack Cloudflare Workers Free Tier** unlocks:
+  - **Optional Google Sign-In** (zero-PII `openid` scope only — stores only `HMAC-SHA256(pepper, 'google:' + sub)`, chosen display name, and a unique `#XXXX` badge).
+  - **Hybrid Leaderboards** in **Cloudflare D1** (Weekly Academy League with validated check-ins + Server-Verified Online PvP Elo).
+  - **Real-Time Invite Multiplayer** via **Cloudflare Durable Objects (`MatchRoom`)** with WebSocket Hibernation, server-authoritative `chess.js` move validation, Fischer clocks, IP privacy, and verified rated games.
+  - **Standalone `/privacy` & `/terms` HTML endpoints** (crawler-readable for Google OAuth verification) + weekly 18-month retention cleanup Cron Trigger.
 
 ---
 
-## Option A: Deploy to Cloudflare Pages (`eloquest.hasielhassan.com`) — Recommended
+## Step-by-Step Production Setup (Cloudflare Workers Free Tier)
 
-### Method 1: Native Cloudflare Git Integration (Simplest)
-1. Push this repository to GitHub.
-2. In Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
-3. Select the repository and set:
-   - **Build command:** `npm run build`
-   - **Build output directory:** `dist`
-   - **Environment variable:** `VITE_BASE_PATH=/`
-4. Under **Custom Domains**, add `eloquest.hasielhassan.com` (Cloudflare automatically creates the CNAME & SSL certificate if `hasielhassan.com` DNS is on Cloudflare).
+### 1. Create the D1 Database & Apply Schema
+```bash
+npx wrangler login
+npx wrangler d1 create eloquest-db
+```
+Copy the returned `database_id` into [`wrangler.jsonc`](./wrangler.jsonc) under `d1_databases[0].database_id`, then apply the migration:
+```bash
+npm run db:migrate:remote
+```
 
-### Method 2: GitHub Actions (`.github/workflows/deploy-cloudflare-pages.yml`)
-Add two repository secrets in GitHub → **Settings → Secrets and variables → Actions**:
-- `CLOUDFLARE_API_TOKEN` (Cloudflare API token with `Cloudflare Pages: Edit` permission)
-- `CLOUDFLARE_ACCOUNT_ID` (your Cloudflare Account ID)
+### 2. Configure Google OAuth 2.0 (Optional Sign-In)
+1. Go to **Google Cloud Console → APIs & Services → Credentials → Create Credentials → OAuth client ID (Web application)**.
+2. Add **Authorized JavaScript origins**:
+   - `https://eloquest.hasielhassan.com`
+   - `http://localhost:8787` (optional for local dev)
+3. Add **Authorized redirect URIs**:
+   - `https://eloquest.hasielhassan.com/api/auth/google/callback`
+   - `http://localhost:8787/api/auth/google/callback` (optional for local dev)
+4. On the **OAuth consent screen**, set:
+   - **Application home page**: `https://eloquest.hasielhassan.com`
+   - **Privacy policy link**: `https://eloquest.hasielhassan.com/privacy`
+   - **Terms of service link**: `https://eloquest.hasielhassan.com/terms`
+   - **Scopes**: Only `openid` (no sensitive scopes required!).
 
-Every push to `main` automatically runs unit tests, builds the PWA, and deploys to Cloudflare Pages.
+### 3. Set Cloudflare Worker Secrets
+Generate two 32-byte random secrets (`openssl rand -hex 32`) and upload all 4 secrets via Wrangler (never commit secrets to git):
+```bash
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put SESSION_SECRET
+npx wrangler secret put IDENTITY_PEPPER
+```
+
+### 4. Build & Deploy to Cloudflare Workers
+```bash
+npm run deploy:worker
+```
+Then attach your custom domain `eloquest.hasielhassan.com` in **Cloudflare Dashboard → Workers & Pages → `eloquest` → Settings → Domains & Routes**.
 
 ---
 
-## Option B: Deploy to GitHub Pages (`hasielhassan.com/ELOQUEST/` or `eloquest.hasielhassan.com`)
+## Local Full-Stack Development (Frontend + Local D1 + Local Durable Objects)
 
-1. Push this repository to GitHub (named `ELOQUEST` under the same GitHub account hosting `hasielhassan.com`, or any repo if using subdomain `eloquest.hasielhassan.com`).
-2. In GitHub → **Settings → Pages**, set **Source** to **GitHub Actions**.
-3. Base path selection:
-   - For **`hasielhassan.com/ELOQUEST/`**: no changes needed — `.github/workflows/deploy-github-pages.yml` defaults to `VITE_BASE_PATH=/ELOQUEST/`.
-   - For **`eloquest.hasielhassan.com`**: set repository variable `VITE_BASE_PATH` = `/` (Settings → Variables → Actions), and add custom domain `eloquest.hasielhassan.com` in Settings → Pages (with a `CNAME` DNS record pointing `eloquest` → `<username>.github.io`).
-4. Disable or delete whichever workflow file you don't plan to use.
+1. Copy `.dev.vars.example` to `.dev.vars` and fill in your local secrets:
+   ```bash
+   cp .dev.vars.example .dev.vars
+   ```
+2. Apply D1 migrations locally:
+   ```bash
+   npm run db:migrate:local
+   ```
+3. Build the SPA (or run Vite in parallel with `npm run dev`) and start Wrangler:
+   ```bash
+   npm run build
+   npm run dev:worker
+   ```
+   Open `http://localhost:8787` (or run `npm run dev` on `http://localhost:5173`, which automatically proxies `/api/*`, `/privacy`, and `/terms` — including WebSockets — to `http://127.0.0.1:8787`).
 
 ---
 
-## Local Verification Commands
+## Verification & Utility Commands
 
 ```bash
-# Development server
-npm run dev
-
-# Run unit test suite (ChessRules, UciParser, MoveClassifier, SrsScheduler, RatingEngine, all Puzzles)
-npm test
-
-# Production build for root domain (eloquest.hasielhassan.com)
-npm run build
-
-# Production build for subpath (hasielhassan.com/ELOQUEST/)
-npm run build:gh-subpath
-
-# Preview production PWA build locally
-npm run preview
+npm test                 # Run Vitest unit suite (ChessRules, UCI, CAT, Worker crypto, check-in validation, legal)
+npm run lint             # Run Oxlint
+npm run cf:types         # Regenerate Cloudflare binding types (worker-configuration.d.ts)
+npm run typecheck:worker # Strict TypeScript check on Worker & MatchRoom Durable Object
+npm run build            # Build root-domain PWA into dist/
+npm run build:gh-subpath # Build static offline-only subpath PWA (GitHub Pages fallback)
 ```

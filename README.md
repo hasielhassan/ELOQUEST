@@ -16,38 +16,56 @@ A 100% client-side, offline-first Progressive Web App for chess mastery — powe
   - 6 Mastery Roadmap modules + 4 Methodologies + 16 FIDE-verified drills (White & Black to move).
   - **SM-2 Spaced Repetition** scheduler for long-term tactical retention.
   - **Puzzle Rush (3 min)** speed sprint + **Pass & Play vs Friend** mode.
-- **Analytics, Tracking & Portability**:
-  - Circular accuracy ring, weekly league podium, 5-axis skill radar, ELO progression chart, local game archive, bilingual **EN / ES** UI, Light/Dark themes, and JSON backup export/import.
+- **100% Offline-First PWA with Optional Cloud Stack**:
+  - Works fully offline with zero account required (`localStorage`, JSON backup export/import, self-hosted `@fontsource` fonts, Workbox precaching including Stockfish 19 WASM).
+  - **Optional Google Sign-In (Zero-PII)**: Requests only minimal `openid` scope — never stores emails or real names (only keyed `HMAC-SHA256` subject hash, chosen display name, and a unique `#XXXX` badge to differentiate duplicate names), with 1-click cloud account deletion and weekly 18-month retention cleanup.
+  - **Hybrid Leaderboards (Cloudflare D1)**: Live Global Weekly League (with anti-spoof validated check-ins + seamless local offline fallback) and Server-Verified Online PvP Elo rankings.
+  - **Real-Time Invite Multiplayer (Cloudflare Durable Objects)**: Instant 6-character room codes & shareable invite links (`#/arena?room=XXXXXX`) over WebSocket Hibernation with server-authoritative `chess.js` move validation, Fischer clocks, IP privacy, draw/resign/rematch, and post-game Stockfish 19 review.
+  - **Built-in Legal & Attribution Hub**: Bilingual EN/ES Privacy Policy (`/privacy`), Terms of Service (`/terms`), and Open-Source Licenses (including Stockfish 19 GPLv3).
 
 ## Architecture
 
 ```text
-src/
-├── core/                  # Framework-agnostic libraries (zero React imports, unit-tested)
-│   ├── chess/             # ChessRules (chess.js), MoveClassifier, Staunton SVG pieces
-│   ├── engine/            # UciParser, StockfishService (Web Worker UCI queue)
-│   ├── training/          # SrsScheduler (SM-2), RatingEngine (Elo/Streaks), CoachAdvisor
-│   ├── audio/             # Zero-dependency Web Audio synthesizer
-│   ├── storage/           # Versioned persistence + JSON backup import/export
-│   ├── pwa/               # Install prompt capture, iOS detection, SW updates
-│   ├── i18n/              # Bilingual EN / ES dictionary
-│   └── utils/             # Base-path-safe asset resolver (root & /ELOQUEST/)
-├── design-system/         # Centralized Vanilla CSS tokens, layout, & pure UI primitives
-├── data/                  # Methodologies, diagnostic puzzles, 16-puzzle bank, roadmap, league
-├── state/                 # AppContext bridging core libraries to UI surfaces
-├── components/            # ChessBoard, EvalBar, MoveHistoryPanel, Charts, NavigationShell, PWA UX
-└── surfaces/              # Onboarding, Home, Learn, Arena, Profile screens
+├── worker/                # Cloudflare Worker + SQLite Durable Objects + D1 API
+│   ├── index.ts           # Entrypoint (/api/*, /privacy, /terms, Assets, Weekly Cron)
+│   ├── api.ts             # Config, profiles, validated check-ins, leaderboards, rooms
+│   ├── oauth.ts           # Optional Google OAuth 2.0 + PKCE (minimal `openid` scope)
+│   ├── match-room.ts      # MatchRoom Durable Object (WebSocket Hibernation + chess.js)
+│   ├── crypto.ts          # Web Crypto HMAC, constant-time compare, HttpOnly cookies
+│   ├── validation.ts      # Display name sanitization & anti-spoofing check-in bounds
+│   └── legal.ts           # Server-rendered /privacy & /terms HTML for OAuth crawlers
+├── migrations/            # Cloudflare D1 SQL migrations (0001_initial.sql)
+└── src/
+    ├── core/              # Framework-agnostic libraries (zero React imports, unit-tested)
+    │   ├── chess/         # ChessRules (chess.js), MoveClassifier, Staunton SVG pieces
+    │   ├── cloud/         # CloudService API client & OnlineMatchClient WebSocket manager
+    │   ├── engine/        # UciParser, StockfishService (Web Worker UCI queue)
+    │   ├── legal/         # Shared bilingual Privacy, Terms, and Stockfish GPLv3 notices
+    │   ├── training/      # SrsScheduler (SM-2), RatingEngine (Elo/Streaks), CoachAdvisor
+    │   ├── audio/         # Zero-dependency Web Audio synthesizer
+    │   ├── storage/       # Versioned persistence + JSON backup import/export
+    │   ├── pwa/           # Install prompt capture, iOS detection, SW updates
+    │   ├── i18n/          # Bilingual EN / ES dictionary
+    │   └── utils/         # Base-path-safe asset resolver (root & /ELOQUEST/)
+    ├── design-system/     # Centralized Vanilla CSS tokens, layout, & pure UI primitives
+    ├── data/              # Methodologies, diagnostic puzzles, 16-puzzle bank, roadmap, league
+    ├── state/             # AppContext bridging local & optional cloud state to UI
+    ├── components/        # ChessBoard, OnlineArenaPanel, CloudIdentityCard, LegalModal, Charts
+    └── surfaces/          # Onboarding, Home, Learn, Arena, Profile screens
 ```
 
 ## Scripts
 
 ```bash
 npm install
-npm run dev              # Local development server
-npm test                 # Run Vitest suite (rules, UCI parser, classifier, SRS, puzzle legality)
+npm run dev              # Local Vite dev server (proxies /api, /privacy, /terms to Wrangler)
+npm run dev:worker       # Local Cloudflare Worker + D1 + Durable Objects runtime
+npm test                 # Run Vitest suite (rules, UCI, CAT, Worker crypto, validation, legal)
+npm run lint             # Run Oxlint
+npm run cf:types         # Regenerate Cloudflare Worker binding types
+npm run typecheck:worker # Type-check Worker & Durable Objects
 npm run build            # Build root-domain PWA (eloquest.hasielhassan.com) + 404.html
-npm run build:gh-subpath # Build subpath PWA (hasielhassan.com/ELOQUEST/)
-npm run preview          # Preview production PWA locally
+npm run deploy:worker    # Build & deploy to Cloudflare Workers
 ```
 
-See [DEPLOYMENT.md](./DEPLOYMENT.md) for Cloudflare Pages & GitHub Pages setup and GitHub Actions workflows.
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for Cloudflare Workers, D1, Durable Objects, and Google OAuth setup.

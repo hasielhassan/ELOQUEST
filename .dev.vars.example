@@ -1,0 +1,15 @@
+# Copy to .dev.vars for local `npm run dev:worker` development (never commit .dev.vars!)
+# In production, set these with: npx wrangler secret put <NAME>
+
+# Google OAuth 2.0 Web Application credentials (from Google Cloud Console)
+# Authorized redirect URI (local):      http://localhost:8787/api/auth/google/callback
+# Authorized redirect URI (production): https://eloquest.hasielhassan.com/api/auth/google/callback
+GOOGLE_CLIENT_ID=""
+GOOGLE_CLIENT_SECRET=""
+
+# 32+ byte random secrets (generate with: openssl rand -hex 32)
+SESSION_SECRET="dev-only-session-secret-replace-with-32-byte-random-hex"
+IDENTITY_PEPPER="dev-only-identity-pepper-replace-with-32-byte-random-hex"
+
+# Override origin locally if running dev server on localhost
+APP_ORIGIN="http://localhost:5173"

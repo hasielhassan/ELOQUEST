@@ -1,0 +1,549 @@
+/**
+ * HTTP & WebSocket API router for ELOQUEST Cloudflare Worker.
+ */
+
+import { generateRoomCode } from './crypto';
+import {
+  clearSessionCookieHeader,
+  handleGoogleOAuthCallback,
+  isGoogleAuthConfigured,
+  readSessionPlayerId,
+  resolveRequestOrigin,
+  startGoogleOAuth,
+} from './oauth';
+import {
+  CHECKIN_MIN_INTERVAL_MS,
+  getIsoWeekKey,
+  isValidDisplayNameInput,
+  sanitizeDisplayName,
+  validateCheckinDelta,
+  type IncomingCheckinPayload,
+} from './validation';
+
+export interface PlayerRow {
+  id: string;
+  display_name: string;
+  display_name_lower: string;
+  tag: string;
+  training_elo: number;
+  training_rd: number;
+  pvp_elo: number;
+  pvp_rd: number;
+  xp: number;
+  weekly_xp: number;
+  week_key: string;
+  games_played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  pvp_games: number;
+  pvp_wins: number;
+  pvp_draws: number;
+  pvp_losses: number;
+  last_checkin_at: number;
+  created_at: number;
+  last_active_at: number;
+}
+
+export interface CloudPlayerDto {
+  id: string;
+  displayName: string;
+  tag: string;
+  duplicateNameCount: number;
+  trainingElo: number;
+  trainingRd: number;
+  pvpElo: number;
+  pvpRd: number;
+  xp: number;
+  weeklyXp: number;
+  weekKey: string;
+  gamesPlayed: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  pvpGames: number;
+  pvpWins: number;
+  pvpDraws: number;
+  pvpLosses: number;
+  lastCheckinAt: number;
+}
+
+async function toPlayerDto(db: D1Database, row: PlayerRow): Promise<CloudPlayerDto> {
+  const dup = await db
+    .prepare('SELECT COUNT(*) AS count FROM players WHERE display_name_lower = ?')
+    .bind(row.display_name_lower)
+    .first<{ count: number }>();
+
+  const currentWeek = getIsoWeekKey();
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    tag: row.tag,
+    duplicateNameCount: dup?.count ?? 1,
+    trainingElo: row.training_elo,
+    trainingRd: row.training_rd,
+    pvpElo: row.pvp_elo,
+    pvpRd: row.pvp_rd,
+    xp: row.xp,
+    weeklyXp: row.week_key === currentWeek ? row.weekly_xp : 0,
+    weekKey: currentWeek,
+    gamesPlayed: row.games_played,
+    wins: row.wins,
+    draws: row.draws,
+    losses: row.losses,
+    pvpGames: row.pvp_games,
+    pvpWins: row.pvp_wins,
+    pvpDraws: row.pvp_draws,
+    pvpLosses: row.pvp_losses,
+    lastCheckinAt: row.last_checkin_at,
+  };
+}
+
+async function loadAuthenticatedPlayer(
+  request: Request,
+  env: Env,
+): Promise<PlayerRow | null> {
+  const playerId = await readSessionPlayerId(request, env);
+  if (!playerId) return null;
+  const row = await env.DB.prepare('SELECT * FROM players WHERE id = ? LIMIT 1')
+    .bind(playerId)
+    .first<PlayerRow>();
+  return row ?? null;
+}
+
+function noStoreJson(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+export async function handleApiRequest(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  // 1. Public capability discovery
+  if (path === '/api/config' && method === 'GET') {
+    return Response.json(
+      {
+        cloudEnabled: true,
+        googleAuthEnabled: isGoogleAuthConfigured(env),
+        multiplayerEnabled: true,
+        privacyUrl: '/privacy',
+        termsUrl: '/terms',
+      },
+      { headers: { 'Cache-Control': 'public, max-age=60' } },
+    );
+  }
+
+  // 2. Optional Google OAuth routes
+  if (path === '/api/auth/google/start' && method === 'GET') {
+    return startGoogleOAuth(request, env);
+  }
+  if (path === '/api/auth/google/callback' && method === 'GET') {
+    return handleGoogleOAuthCallback(request, env);
+  }
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return noStoreJson(
+      { ok: true },
+      200,
+      { 'Set-Cookie': clearSessionCookieHeader(request) },
+    );
+  }
+
+  // 3. Authenticated player profile
+  if (path === '/api/me' && method === 'GET') {
+    const player = await loadAuthenticatedPlayer(request, env);
+    if (!player) {
+      return noStoreJson({ authenticated: false, player: null });
+    }
+    return noStoreJson({
+      authenticated: true,
+      player: await toPlayerDto(env.DB, player),
+    });
+  }
+
+  if (path === '/api/me/profile' && method === 'PATCH') {
+    const player = await loadAuthenticatedPlayer(request, env);
+    if (!player) {
+      return noStoreJson({ error: 'Authentication required' }, 401);
+    }
+
+    let body: { displayName?: unknown };
+    try {
+      body = (await request.json()) as { displayName?: unknown };
+    } catch {
+      return noStoreJson({ error: 'Invalid JSON body' }, 400);
+    }
+
+    if (!isValidDisplayNameInput(body.displayName)) {
+      return noStoreJson(
+        { error: 'Display name must be between 2 and 24 characters.' },
+        400,
+      );
+    }
+
+    const cleanName = sanitizeDisplayName(body.displayName);
+    const lower = cleanName.toLowerCase();
+    const nowMs = Date.now();
+
+    await env.DB.prepare(
+      'UPDATE players SET display_name = ?, display_name_lower = ?, last_active_at = ? WHERE id = ?',
+    )
+      .bind(cleanName, lower, nowMs, player.id)
+      .run();
+
+    const updated: PlayerRow = {
+      ...player,
+      display_name: cleanName,
+      display_name_lower: lower,
+      last_active_at: nowMs,
+    };
+
+    return noStoreJson({
+      ok: true,
+      player: await toPlayerDto(env.DB, updated),
+    });
+  }
+
+  // 4. Optional validated Academy / Weekly League check-in
+  if (path === '/api/me/checkin' && method === 'POST') {
+    const player = await loadAuthenticatedPlayer(request, env);
+    if (!player) {
+      return noStoreJson({ error: 'Authentication required' }, 401);
+    }
+
+    const nowMs = Date.now();
+    if (
+      player.last_checkin_at > 0 &&
+      nowMs - player.last_checkin_at < CHECKIN_MIN_INTERVAL_MS
+    ) {
+      return noStoreJson(
+        {
+          ok: true,
+          throttled: true,
+          player: await toPlayerDto(env.DB, player),
+        },
+        200,
+      );
+    }
+
+    let payload: Partial<IncomingCheckinPayload>;
+    try {
+      payload = (await request.json()) as Partial<IncomingCheckinPayload>;
+    } catch {
+      return noStoreJson({ error: 'Invalid JSON body' }, 400);
+    }
+
+    const validated = validateCheckinDelta(
+      {
+        trainingElo: player.training_elo,
+        trainingRd: player.training_rd,
+        xp: player.xp,
+        weeklyXp: player.weekly_xp,
+        weekKey: player.week_key,
+        gamesPlayed: player.games_played,
+        wins: player.wins,
+        draws: player.draws,
+        losses: player.losses,
+        lastCheckinAt: player.last_checkin_at,
+      },
+      {
+        trainingElo: Number(payload.trainingElo ?? player.training_elo),
+        trainingRd: Number(payload.trainingRd ?? player.training_rd),
+        xp: Number(payload.xp ?? player.xp),
+        gamesPlayed: Number(payload.gamesPlayed ?? player.games_played),
+        wins: Number(payload.wins ?? player.wins),
+        draws: Number(payload.draws ?? player.draws),
+        losses: Number(payload.losses ?? player.losses),
+      },
+      nowMs,
+    );
+
+    await env.DB.prepare(
+      `UPDATE players SET
+        training_elo = ?,
+        training_rd = ?,
+        xp = ?,
+        weekly_xp = ?,
+        week_key = ?,
+        games_played = ?,
+        wins = ?,
+        draws = ?,
+        losses = ?,
+        last_checkin_at = ?,
+        last_active_at = ?
+      WHERE id = ?`,
+    )
+      .bind(
+        validated.trainingElo,
+        validated.trainingRd,
+        validated.xp,
+        validated.weeklyXp,
+        validated.weekKey,
+        validated.gamesPlayed,
+        validated.wins,
+        validated.draws,
+        validated.losses,
+        nowMs,
+        nowMs,
+        player.id,
+      )
+      .run();
+
+    const updated: PlayerRow = {
+      ...player,
+      training_elo: validated.trainingElo,
+      training_rd: validated.trainingRd,
+      xp: validated.xp,
+      weekly_xp: validated.weeklyXp,
+      week_key: validated.weekKey,
+      games_played: validated.gamesPlayed,
+      wins: validated.wins,
+      draws: validated.draws,
+      losses: validated.losses,
+      last_checkin_at: nowMs,
+      last_active_at: nowMs,
+    };
+
+    return noStoreJson({
+      ok: true,
+      clamped: validated.clamped,
+      note: validated.note,
+      xpAwarded: validated.xpAwardedThisCheckin,
+      player: await toPlayerDto(env.DB, updated),
+    });
+  }
+
+  // 5. 1-Click Cloud Account Hard Deletion (Right to Erasure)
+  if (path === '/api/account' && method === 'DELETE') {
+    const player = await loadAuthenticatedPlayer(request, env);
+    if (!player) {
+      return noStoreJson(
+        { ok: true },
+        200,
+        { 'Set-Cookie': clearSessionCookieHeader(request) },
+      );
+    }
+
+    // Foreign key cascades delete auth_identities and null out player refs in pvp_matches
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM auth_identities WHERE player_id = ?').bind(player.id),
+      env.DB.prepare('DELETE FROM players WHERE id = ?').bind(player.id),
+    ]);
+
+    console.log(JSON.stringify({ message: 'cloud_account_deleted', playerId: player.id }));
+
+    return noStoreJson(
+      { ok: true, deleted: true },
+      200,
+      { 'Set-Cookie': clearSessionCookieHeader(request) },
+    );
+  }
+
+  // 6. Hybrid Leaderboard (Weekly Academy XP + Server-Verified Online PvP Elo)
+  if (path === '/api/leaderboard' && method === 'GET') {
+    const board = url.searchParams.get('board') === 'pvp' ? 'pvp' : 'weekly';
+    const currentWeek = getIsoWeekKey();
+    const viewer = await loadAuthenticatedPlayer(request, env);
+
+    if (board === 'pvp') {
+      const result = await env.DB.prepare(
+        `SELECT id, display_name, tag, pvp_elo, pvp_rd, pvp_games, pvp_wins, pvp_draws, pvp_losses
+         FROM players
+         WHERE pvp_games > 0
+         ORDER BY pvp_elo DESC, pvp_games DESC
+         LIMIT 50`,
+      ).all<{
+        id: string;
+        display_name: string;
+        tag: string;
+        pvp_elo: number;
+        pvp_rd: number;
+        pvp_games: number;
+        pvp_wins: number;
+        pvp_draws: number;
+        pvp_losses: number;
+      }>();
+
+      const entries = (result.results ?? []).map((r, index) => ({
+        rank: index + 1,
+        id: r.id,
+        displayName: r.display_name,
+        tag: r.tag,
+        rating: r.pvp_elo,
+        ratingDeviation: r.pvp_rd,
+        xp: 0,
+        games: r.pvp_games,
+        wins: r.pvp_wins,
+        draws: r.pvp_draws,
+        losses: r.pvp_losses,
+        isCurrentUser: viewer?.id === r.id,
+        verified: true,
+      }));
+
+      return Response.json(
+        {
+          board: 'pvp',
+          weekKey: currentWeek,
+          entries,
+        },
+        {
+          headers: {
+            'Cache-Control': viewer ? 'private, max-age=15' : 'public, max-age=60',
+          },
+        },
+      );
+    }
+
+    const result = await env.DB.prepare(
+      `SELECT id, display_name, tag, training_elo, xp, weekly_xp, games_played
+       FROM players
+       WHERE week_key = ?
+       ORDER BY weekly_xp DESC, training_elo DESC
+       LIMIT 50`,
+    )
+      .bind(currentWeek)
+      .all<{
+        id: string;
+        display_name: string;
+        tag: string;
+        training_elo: number;
+        xp: number;
+        weekly_xp: number;
+        games_played: number;
+      }>();
+
+    const entries = (result.results ?? []).map((r, index) => ({
+      rank: index + 1,
+      id: r.id,
+      displayName: r.display_name,
+      tag: r.tag,
+      rating: r.training_elo,
+      xp: r.weekly_xp,
+      totalXp: r.xp,
+      games: r.games_played,
+      isCurrentUser: viewer?.id === r.id,
+      verified: false,
+    }));
+
+    return Response.json(
+      {
+        board: 'weekly',
+        weekKey: currentWeek,
+        entries,
+      },
+      {
+        headers: {
+          'Cache-Control': viewer ? 'private, max-age=15' : 'public, max-age=60',
+        },
+      },
+    );
+  }
+
+  // 7. Real-Time Multiplayer Room Creation (Durable Object)
+  if (path === '/api/rooms' && method === 'POST') {
+    let body: {
+      timeControlLabel?: string;
+      baseSeconds?: number;
+      incrementSeconds?: number;
+      hostColorPref?: 'w' | 'b' | 'random';
+      rated?: boolean;
+      guestName?: string;
+    };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      body = {};
+    }
+
+    const player = await loadAuthenticatedPlayer(request, env);
+    const baseSeconds = Math.max(0, Math.min(3600, Math.round(Number(body.baseSeconds ?? 600))));
+    const incrementSeconds = Math.max(0, Math.min(60, Math.round(Number(body.incrementSeconds ?? 0))));
+    const timeControlLabel =
+      typeof body.timeControlLabel === 'string' && body.timeControlLabel.trim().length > 0
+        ? body.timeControlLabel.trim().slice(0, 24)
+        : baseSeconds === 0
+          ? 'Unlimited'
+          : `${Math.round(baseSeconds / 60)}+${incrementSeconds}`;
+
+    const hostColorPref: 'w' | 'b' | 'random' =
+      body.hostColorPref === 'w' || body.hostColorPref === 'b' ? body.hostColorPref : 'random';
+    // Only allow rated PvP rooms when created by an authenticated cloud player
+    const rated = Boolean(body.rated && player);
+
+    const code = generateRoomCode(6);
+    const stub = env.MATCH_ROOM.getByName(code);
+    const created = await stub.initializeRoom({
+      roomCode: code,
+      timeControlLabel,
+      baseSeconds,
+      incrementSeconds,
+      hostColorPref,
+      rated,
+      creatorDisplayName: player
+        ? player.display_name
+        : sanitizeDisplayName(body.guestName),
+      creatorTag: player?.tag ?? null,
+    });
+
+    const origin = resolveRequestOrigin(request, env);
+    return noStoreJson({
+      ...created,
+      inviteUrl: `${origin}/#/arena?room=${code}`,
+    });
+  }
+
+  // 8. Room info & WebSocket upgrade
+  const roomMatch = /^\/api\/rooms\/([A-Z0-9]{4,10})\/(info|ws)$/i.exec(path);
+  if (roomMatch) {
+    const code = roomMatch[1].toUpperCase();
+    const action = roomMatch[2].toLowerCase();
+    const stub = env.MATCH_ROOM.getByName(code);
+
+    if (action === 'info' && method === 'GET') {
+      const info = await stub.getRoomInfo();
+      if (!info) {
+        return noStoreJson({ error: 'Room not found or expired' }, 404);
+      }
+      return noStoreJson(info);
+    }
+
+    if (action === 'ws' && method === 'GET') {
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+        return new Response('Expected WebSocket upgrade', { status: 426 });
+      }
+
+      const player = await loadAuthenticatedPlayer(request, env);
+      const guestName = sanitizeDisplayName(url.searchParams.get('name'));
+      const seatToken = url.searchParams.get('seatToken') ?? '';
+
+      // Forward verified caller identity to the MatchRoom Durable Object
+      const forwardUrl = new URL(request.url);
+      forwardUrl.pathname = '/ws';
+      const forwardHeaders = new Headers(request.headers);
+      forwardHeaders.set('X-Eq-Room-Code', code);
+      forwardHeaders.set('X-Eq-Seat-Token', seatToken);
+      if (player) {
+        forwardHeaders.set('X-Eq-Authenticated', '1');
+        forwardHeaders.set('X-Eq-Player-Id', player.id);
+        forwardHeaders.set('X-Eq-Display-Name', player.display_name);
+        forwardHeaders.set('X-Eq-Tag', player.tag);
+        forwardHeaders.set('X-Eq-Pvp-Elo', String(player.pvp_elo));
+        forwardHeaders.set('X-Eq-Pvp-Rd', String(player.pvp_rd));
+        forwardHeaders.set('X-Eq-Pvp-Games', String(player.pvp_games));
+      } else {
+        forwardHeaders.set('X-Eq-Authenticated', '0');
+        forwardHeaders.set('X-Eq-Display-Name', guestName);
+      }
+
+      return stub.fetch(new Request(forwardUrl.toString(), { headers: forwardHeaders }));
+    }
+  }
+
+  return noStoreJson({ error: 'API route not found' }, 404);
+}

@@ -158,7 +158,7 @@ export interface AnalyzedMoveRecord {
 export interface GameRecord {
   id: string;
   playedAt: number;
-  mode: 'stockfish' | 'friend';
+  mode: 'stockfish' | 'friend' | 'online';
   playerColor: PieceColor;
   opponentName: string;
   opponentElo: number;

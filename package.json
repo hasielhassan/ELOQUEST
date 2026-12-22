@@ -5,13 +5,22 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:worker": "wrangler dev",
     "build": "tsc -b && vite build && cp dist/index.html dist/404.html",
     "build:gh-subpath": "VITE_BASE_PATH=/ELOQUEST/ npm run build",
+    "cf:types": "wrangler types",
+    "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply eloquest-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply eloquest-db --remote",
+    "deploy:worker": "npm run build && wrangler deploy",
     "test": "vitest run",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/dm-sans": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
@@ -27,6 +36,7 @@
     "typescript": "~7.1.2",
     "vite": "^8.4.5",
     "vite-plugin-pwa": "^2.0.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
   }
 }

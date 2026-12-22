@@ -31,6 +31,7 @@ interface NavigationShellProps {
 export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) => {
   const {
     user,
+    cloudUser,
     route,
     engineStatus,
     pwa,
@@ -222,8 +223,23 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
               {initials}
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem', lineHeight: 1.15 }}>
-                {user.name}
+              <div className="eq-row" style={{ gap: 5, fontWeight: 700, fontSize: '0.9rem', lineHeight: 1.15 }}>
+                <span>{user.name}</span>
+                {cloudUser && (
+                  <span
+                    className="eq-mono"
+                    style={{
+                      fontSize: '0.68rem',
+                      fontWeight: 700,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: 'var(--eq-forest-100)',
+                      color: 'var(--eq-forest-800)',
+                    }}
+                  >
+                    #{cloudUser.tag}
+                  </span>
+                )}
               </div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                 {tier}

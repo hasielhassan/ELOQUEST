@@ -1,0 +1,892 @@
+/**
+ * Authoritative Real-Time Chess Match Durable Object with SQLite Storage & WebSocket Hibernation.
+ *
+ * - One Durable Object instance per room code (e.g., `K7M9Q2`).
+ * - Validates every move server-side with ChessRules (chess.js) so illegal moves are impossible.
+ * - Enforces authoritative server-side Fischer clocks and handles timeouts via DO Alarms.
+ * - Uses WebSocket Hibernation (`acceptWebSocket` + `serializeAttachment`) to stay within Cloudflare Free Tier.
+ * - Never exposes player IP addresses to opponents.
+ * - Atomically updates both players' server-verified PvP Elo in Cloudflare D1 upon rated game completion.
+ */
+
+import { DurableObject } from 'cloudflare:workers';
+import { ChessRules, STARTING_FEN } from '../src/core/chess/ChessRules';
+import type { PieceColor, PromotionPiece } from '../src/core/storage/types';
+import {
+  calculateEloDelta,
+  updateRatingDeviationAfterGame,
+} from '../src/core/training/RatingEngine';
+import { generateRandomBase64Url } from './crypto';
+import { sanitizeDisplayName } from './validation';
+
+export interface SeatInfo {
+  seatToken: string;
+  authenticated: boolean;
+  playerId: string | null;
+  displayName: string;
+  tag: string | null;
+  pvpElo: number;
+  pvpRd: number;
+  pvpGames: number;
+  connected: boolean;
+}
+
+export interface OnlineMoveEntry {
+  ply: number;
+  uci: string;
+  san: string;
+  fenAfter: string;
+  whiteMs: number;
+  blackMs: number;
+  playedAt: number;
+}
+
+export interface RatingUpdateSummary {
+  whiteDelta: number;
+  blackDelta: number;
+  whiteNewElo: number;
+  blackNewElo: number;
+}
+
+export interface RoomState {
+  roomCode: string;
+  timeControlLabel: string;
+  baseSeconds: number;
+  incrementSeconds: number;
+  hostColorPref: 'w' | 'b' | 'random';
+  ratedRequested: boolean;
+  ratedActive: boolean;
+  status: 'waiting' | 'active' | 'finished';
+  createdAt: number;
+  updatedAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  fen: string;
+  pgn: string;
+  turn: PieceColor;
+  whiteMs: number;
+  blackMs: number;
+  turnStartedAt: number | null;
+  seats: {
+    w: SeatInfo | null;
+    b: SeatInfo | null;
+  };
+  moves: OnlineMoveEntry[];
+  drawOfferBy: PieceColor | null;
+  rematchVotes: PieceColor[];
+  winner: PieceColor | null;
+  result: 'white' | 'black' | 'draw' | null;
+  termination: string | null;
+  ratingUpdate: RatingUpdateSummary | null;
+  ratedRecorded: boolean;
+}
+
+export interface PublicSeatView {
+  authenticated: boolean;
+  displayName: string;
+  tag: string | null;
+  pvpElo: number;
+  connected: boolean;
+}
+
+export interface RoomInfoDto {
+  roomCode: string;
+  status: RoomState['status'];
+  timeControlLabel: string;
+  baseSeconds: number;
+  incrementSeconds: number;
+  ratedRequested: boolean;
+  ratedActive: boolean;
+  white: PublicSeatView | null;
+  black: PublicSeatView | null;
+  movesCount: number;
+}
+
+interface WsAttachment {
+  role: 'w' | 'b' | 'spectator';
+  seatToken: string | null;
+  connectionId: string;
+}
+
+interface ClientWsMessage {
+  type:
+    | 'move'
+    | 'resign'
+    | 'offer_draw'
+    | 'accept_draw'
+    | 'decline_draw'
+    | 'claim_timeout'
+    | 'request_rematch'
+    | 'ping';
+  from?: string;
+  to?: string;
+  promotion?: PromotionPiece;
+}
+
+const WAITING_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
+const FINISHED_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
+
+export class MatchRoom extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          state_json TEXT NOT NULL
+        )
+      `);
+    });
+  }
+
+  private loadState(): RoomState | null {
+    const rows = this.ctx.storage.sql
+      .exec<{ state_json: string }>('SELECT state_json FROM room_state WHERE id = 1')
+      .toArray();
+    if (rows.length === 0) return null;
+    try {
+      return JSON.parse(rows[0].state_json) as RoomState;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveState(state: RoomState): void {
+    state.updatedAt = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO room_state (id, state_json) VALUES (1, ?)
+       ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json`,
+      JSON.stringify(state),
+    );
+  }
+
+  private toPublicSeat(seat: SeatInfo | null): PublicSeatView | null {
+    if (!seat) return null;
+    return {
+      authenticated: seat.authenticated,
+      displayName: seat.displayName,
+      tag: seat.tag,
+      pvpElo: seat.pvpElo,
+      connected: seat.connected,
+    };
+  }
+
+  private computeLiveClocks(state: RoomState, nowMs = Date.now()): {
+    whiteMs: number;
+    blackMs: number;
+  } {
+    if (
+      state.status !== 'active' ||
+      state.baseSeconds <= 0 ||
+      state.turnStartedAt === null ||
+      state.moves.length === 0
+    ) {
+      // Clock begins ticking after White's first move (standard online chess grace)
+      return { whiteMs: state.whiteMs, blackMs: state.blackMs };
+    }
+
+    const elapsed = Math.max(0, nowMs - state.turnStartedAt);
+    if (state.turn === 'w') {
+      return { whiteMs: Math.max(0, state.whiteMs - elapsed), blackMs: state.blackMs };
+    }
+    return { whiteMs: state.whiteMs, blackMs: Math.max(0, state.blackMs - elapsed) };
+  }
+
+  private async scheduleNextAlarm(state: RoomState): Promise<void> {
+    const nowMs = Date.now();
+    if (state.status === 'waiting') {
+      await this.ctx.storage.setAlarm(nowMs + WAITING_EXPIRY_MS);
+      return;
+    }
+    if (state.status === 'finished') {
+      await this.ctx.storage.setAlarm(nowMs + FINISHED_EXPIRY_MS);
+      return;
+    }
+    if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0) {
+      const clocks = this.computeLiveClocks(state, nowMs);
+      const remaining = state.turn === 'w' ? clocks.whiteMs : clocks.blackMs;
+      await this.ctx.storage.setAlarm(nowMs + Math.max(500, remaining + 250));
+      return;
+    }
+    await this.ctx.storage.setAlarm(nowMs + WAITING_EXPIRY_MS);
+  }
+
+  private refreshConnectedFlags(state: RoomState): void {
+    const sockets = this.ctx.getWebSockets();
+    let whiteConnected = false;
+    let blackConnected = false;
+    for (const ws of sockets) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (att?.role === 'w') whiteConnected = true;
+      if (att?.role === 'b') blackConnected = true;
+    }
+    if (state.seats.w) state.seats.w.connected = whiteConnected;
+    if (state.seats.b) state.seats.b.connected = blackConnected;
+  }
+
+  private buildSnapshotPayload(
+    state: RoomState,
+    viewerRole: 'w' | 'b' | 'spectator',
+    viewerSeatToken: string | null,
+    nowMs = Date.now(),
+  ) {
+    const clocks = this.computeLiveClocks(state, nowMs);
+    return {
+      type: 'state',
+      serverTime: nowMs,
+      yourRole: viewerRole,
+      seatToken: viewerSeatToken,
+      room: {
+        roomCode: state.roomCode,
+        status: state.status,
+        timeControlLabel: state.timeControlLabel,
+        baseSeconds: state.baseSeconds,
+        incrementSeconds: state.incrementSeconds,
+        ratedRequested: state.ratedRequested,
+        ratedActive: state.ratedActive,
+        fen: state.fen,
+        pgn: state.pgn,
+        turn: state.turn,
+        whiteMs: clocks.whiteMs,
+        blackMs: clocks.blackMs,
+        clockRunning:
+          state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0,
+        white: this.toPublicSeat(state.seats.w),
+        black: this.toPublicSeat(state.seats.b),
+        moves: state.moves,
+        drawOfferBy: state.drawOfferBy,
+        rematchVotes: state.rematchVotes,
+        winner: state.winner,
+        result: state.result,
+        termination: state.termination,
+        ratingUpdate: state.ratingUpdate,
+      },
+    };
+  }
+
+  private broadcastState(state: RoomState): void {
+    this.refreshConnectedFlags(state);
+    const nowMs = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      const role = att?.role ?? 'spectator';
+      const token = att?.seatToken ?? null;
+      try {
+        ws.send(JSON.stringify(this.buildSnapshotPayload(state, role, token, nowMs)));
+      } catch {
+        // Ignore broken sockets; close event cleans them up
+      }
+    }
+  }
+
+  private async finalizeGame(
+    state: RoomState,
+    result: 'white' | 'black' | 'draw',
+    termination: string,
+    nowMs = Date.now(),
+  ): Promise<void> {
+    if (state.status === 'finished') return;
+
+    const clocks = this.computeLiveClocks(state, nowMs);
+    state.whiteMs = clocks.whiteMs;
+    state.blackMs = clocks.blackMs;
+    state.status = 'finished';
+    state.finishedAt = nowMs;
+    state.turnStartedAt = null;
+    state.drawOfferBy = null;
+    state.result = result;
+    state.winner = result === 'white' ? 'w' : result === 'black' ? 'b' : null;
+    state.termination = termination;
+
+    // Server-verified PvP rating update in D1:
+    // Only when rated, both seats are distinct authenticated cloud players, and >= 2 plies were played.
+    const white = state.seats.w;
+    const black = state.seats.b;
+    const eligibleForRating =
+      state.ratedActive &&
+      !state.ratedRecorded &&
+      state.moves.length >= 2 &&
+      Boolean(white?.authenticated && white.playerId) &&
+      Boolean(black?.authenticated && black.playerId) &&
+      white!.playerId !== black!.playerId;
+
+    if (eligibleForRating && white?.playerId && black?.playerId) {
+      try {
+        const whiteRes: 'win' | 'draw' | 'loss' =
+          result === 'white' ? 'win' : result === 'draw' ? 'draw' : 'loss';
+        const blackRes: 'win' | 'draw' | 'loss' =
+          result === 'black' ? 'win' : result === 'draw' ? 'draw' : 'loss';
+
+        const whiteRow = await this.env.DB.prepare(
+          'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+        )
+          .bind(white.playerId)
+          .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+        const blackRow = await this.env.DB.prepare(
+          'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+        )
+          .bind(black.playerId)
+          .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+
+        if (whiteRow && blackRow) {
+          const whiteDelta = calculateEloDelta(
+            whiteRow.pvp_elo,
+            blackRow.pvp_elo,
+            whiteRes,
+            whiteRow.pvp_games,
+            whiteRow.pvp_rd,
+          );
+          const blackDelta = calculateEloDelta(
+            blackRow.pvp_elo,
+            whiteRow.pvp_elo,
+            blackRes,
+            blackRow.pvp_games,
+            blackRow.pvp_rd,
+          );
+
+          const whiteNewElo = Math.max(400, Math.min(2800, whiteRow.pvp_elo + whiteDelta));
+          const blackNewElo = Math.max(400, Math.min(2800, blackRow.pvp_elo + blackDelta));
+          const whiteNewRd = updateRatingDeviationAfterGame(whiteRow.pvp_rd);
+          const blackNewRd = updateRatingDeviationAfterGame(blackRow.pvp_rd);
+
+          const matchId = crypto.randomUUID();
+          await this.env.DB.batch([
+            this.env.DB.prepare(
+              `UPDATE players SET
+                pvp_elo = ?,
+                pvp_rd = ?,
+                pvp_games = pvp_games + 1,
+                pvp_wins = pvp_wins + ?,
+                pvp_draws = pvp_draws + ?,
+                pvp_losses = pvp_losses + ?,
+                last_active_at = ?
+              WHERE id = ?`,
+            ).bind(
+              whiteNewElo,
+              whiteNewRd,
+              whiteRes === 'win' ? 1 : 0,
+              whiteRes === 'draw' ? 1 : 0,
+              whiteRes === 'loss' ? 1 : 0,
+              nowMs,
+              white.playerId,
+            ),
+            this.env.DB.prepare(
+              `UPDATE players SET
+                pvp_elo = ?,
+                pvp_rd = ?,
+                pvp_games = pvp_games + 1,
+                pvp_wins = pvp_wins + ?,
+                pvp_draws = pvp_draws + ?,
+                pvp_losses = pvp_losses + ?,
+                last_active_at = ?
+              WHERE id = ?`,
+            ).bind(
+              blackNewElo,
+              blackNewRd,
+              blackRes === 'win' ? 1 : 0,
+              blackRes === 'draw' ? 1 : 0,
+              blackRes === 'loss' ? 1 : 0,
+              nowMs,
+              black.playerId,
+            ),
+            this.env.DB.prepare(
+              `INSERT INTO pvp_matches (
+                id, room_code, white_player_id, black_player_id,
+                result, termination, time_control, rated,
+                white_elo_before, white_elo_after, black_elo_before, black_elo_after,
+                moves_count, played_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+            ).bind(
+              matchId,
+              state.roomCode,
+              white.playerId,
+              black.playerId,
+              result,
+              termination,
+              state.timeControlLabel,
+              whiteRow.pvp_elo,
+              whiteNewElo,
+              blackRow.pvp_elo,
+              blackNewElo,
+              state.moves.length,
+              nowMs,
+            ),
+          ]);
+
+          white.pvpElo = whiteNewElo;
+          white.pvpRd = whiteNewRd;
+          white.pvpGames = whiteRow.pvp_games + 1;
+          black.pvpElo = blackNewElo;
+          black.pvpRd = blackNewRd;
+          black.pvpGames = blackRow.pvp_games + 1;
+
+          state.ratedRecorded = true;
+          state.ratingUpdate = {
+            whiteDelta,
+            blackDelta,
+            whiteNewElo,
+            blackNewElo,
+          };
+        }
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            message: 'pvp_rating_record_failed',
+            roomCode: state.roomCode,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+    }
+
+    this.saveState(state);
+    await this.scheduleNextAlarm(state);
+    this.broadcastState(state);
+  }
+
+  /** RPC: Initializes a fresh multiplayer room. */
+  async initializeRoom(params: {
+    roomCode: string;
+    timeControlLabel: string;
+    baseSeconds: number;
+    incrementSeconds: number;
+    hostColorPref: 'w' | 'b' | 'random';
+    rated: boolean;
+    creatorDisplayName: string;
+    creatorTag: string | null;
+  }): Promise<RoomInfoDto> {
+    const nowMs = Date.now();
+    const baseMs = params.baseSeconds * 1000;
+    const state: RoomState = {
+      roomCode: params.roomCode,
+      timeControlLabel: params.timeControlLabel,
+      baseSeconds: params.baseSeconds,
+      incrementSeconds: params.incrementSeconds,
+      hostColorPref: params.hostColorPref,
+      ratedRequested: params.rated,
+      ratedActive: false,
+      status: 'waiting',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      startedAt: null,
+      finishedAt: null,
+      fen: STARTING_FEN,
+      pgn: '',
+      turn: 'w',
+      whiteMs: baseMs,
+      blackMs: baseMs,
+      turnStartedAt: null,
+      seats: { w: null, b: null },
+      moves: [],
+      drawOfferBy: null,
+      rematchVotes: [],
+      winner: null,
+      result: null,
+      termination: null,
+      ratingUpdate: null,
+      ratedRecorded: false,
+    };
+
+    this.saveState(state);
+    await this.scheduleNextAlarm(state);
+
+    return {
+      roomCode: state.roomCode,
+      status: state.status,
+      timeControlLabel: state.timeControlLabel,
+      baseSeconds: state.baseSeconds,
+      incrementSeconds: state.incrementSeconds,
+      ratedRequested: state.ratedRequested,
+      ratedActive: state.ratedActive,
+      white: null,
+      black: null,
+      movesCount: 0,
+    };
+  }
+
+  /** RPC: Returns lightweight public room metadata for join preview. */
+  async getRoomInfo(): Promise<RoomInfoDto | null> {
+    const state = this.loadState();
+    if (!state) return null;
+    this.refreshConnectedFlags(state);
+    return {
+      roomCode: state.roomCode,
+      status: state.status,
+      timeControlLabel: state.timeControlLabel,
+      baseSeconds: state.baseSeconds,
+      incrementSeconds: state.incrementSeconds,
+      ratedRequested: state.ratedRequested,
+      ratedActive: state.ratedActive,
+      white: this.toPublicSeat(state.seats.w),
+      black: this.toPublicSeat(state.seats.b),
+      movesCount: state.moves.length,
+    };
+  }
+
+  /** Handles WebSocket upgrade forwarded from the main Worker with verified caller headers. */
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected WebSocket', { status: 426 });
+    }
+
+    const state = this.loadState();
+    if (!state) {
+      return new Response('Room not found or expired', { status: 404 });
+    }
+
+    const authenticated = request.headers.get('X-Eq-Authenticated') === '1';
+    const playerId = authenticated ? request.headers.get('X-Eq-Player-Id') : null;
+    const displayName = sanitizeDisplayName(request.headers.get('X-Eq-Display-Name'));
+    const tag = authenticated ? request.headers.get('X-Eq-Tag') : null;
+    const pvpElo = Number(request.headers.get('X-Eq-Pvp-Elo') || 1000);
+    const pvpRd = Number(request.headers.get('X-Eq-Pvp-Rd') || 240);
+    const pvpGames = Number(request.headers.get('X-Eq-Pvp-Games') || 0);
+    const incomingSeatToken = request.headers.get('X-Eq-Seat-Token') || '';
+
+    let assignedRole: 'w' | 'b' | 'spectator' = 'spectator';
+    let assignedToken: string | null = null;
+
+    // 1. Reconnect to an existing seat by seatToken OR matching authenticated playerId
+    if (
+      state.seats.w &&
+      ((incomingSeatToken && state.seats.w.seatToken === incomingSeatToken) ||
+        (playerId && state.seats.w.playerId === playerId))
+    ) {
+      assignedRole = 'w';
+      assignedToken = state.seats.w.seatToken;
+      state.seats.w.displayName = displayName;
+      state.seats.w.connected = true;
+    } else if (
+      state.seats.b &&
+      ((incomingSeatToken && state.seats.b.seatToken === incomingSeatToken) ||
+        (playerId && state.seats.b.playerId === playerId))
+    ) {
+      assignedRole = 'b';
+      assignedToken = state.seats.b.seatToken;
+      state.seats.b.displayName = displayName;
+      state.seats.b.connected = true;
+    } else if (state.status === 'waiting') {
+      // 2. Claim an open seat
+      const newSeat: SeatInfo = {
+        seatToken: generateRandomBase64Url(18),
+        authenticated,
+        playerId,
+        displayName,
+        tag,
+        pvpElo,
+        pvpRd,
+        pvpGames,
+        connected: true,
+      };
+
+      if (!state.seats.w && !state.seats.b) {
+        const firstColor: PieceColor =
+          state.hostColorPref === 'w'
+            ? 'w'
+            : state.hostColorPref === 'b'
+              ? 'b'
+              : (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 0
+                ? 'w'
+                : 'b';
+        state.seats[firstColor] = newSeat;
+        assignedRole = firstColor;
+        assignedToken = newSeat.seatToken;
+      } else if (!state.seats.w) {
+        state.seats.w = newSeat;
+        assignedRole = 'w';
+        assignedToken = newSeat.seatToken;
+      } else if (!state.seats.b) {
+        state.seats.b = newSeat;
+        assignedRole = 'b';
+        assignedToken = newSeat.seatToken;
+      }
+
+      // Start the match as soon as both seats are occupied
+      if (state.seats.w && state.seats.b && state.status === 'waiting') {
+        const nowMs = Date.now();
+        state.status = 'active';
+        state.startedAt = nowMs;
+        state.turnStartedAt = nowMs;
+        state.ratedActive = Boolean(
+          state.ratedRequested &&
+            state.seats.w.authenticated &&
+            state.seats.b.authenticated &&
+            state.seats.w.playerId &&
+            state.seats.b.playerId &&
+            state.seats.w.playerId !== state.seats.b.playerId,
+        );
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server);
+    const attachment: WsAttachment = {
+      role: assignedRole,
+      seatToken: assignedToken,
+      connectionId: crypto.randomUUID(),
+    };
+    server.serializeAttachment(attachment);
+
+    this.saveState(state);
+    await this.scheduleNextAlarm(state);
+    this.broadcastState(state);
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== 'string') return;
+    let payload: ClientWsMessage;
+    try {
+      payload = JSON.parse(message) as ClientWsMessage;
+    } catch {
+      return;
+    }
+
+    if (payload.type === 'ping') {
+      ws.send(JSON.stringify({ type: 'pong', serverTime: Date.now() }));
+      return;
+    }
+
+    const state = this.loadState();
+    if (!state) return;
+
+    const att = ws.deserializeAttachment() as WsAttachment | null;
+    if (!att || att.role === 'spectator') {
+      ws.send(JSON.stringify({ type: 'error', message: 'Spectators cannot make moves.' }));
+      return;
+    }
+    const role: PieceColor = att.role;
+    const nowMs = Date.now();
+
+    if (payload.type === 'move') {
+      if (state.status !== 'active') {
+        ws.send(JSON.stringify({ type: 'error', message: 'Match is not active.' }));
+        return;
+      }
+      if (state.turn !== role) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Not your turn.' }));
+        return;
+      }
+
+      // Check clock timeout before applying move
+      const clocks = this.computeLiveClocks(state, nowMs);
+      if (state.baseSeconds > 0 && state.moves.length > 0) {
+        if (role === 'w' && clocks.whiteMs <= 0) {
+          await this.finalizeGame(state, 'black', 'timeout', nowMs);
+          return;
+        }
+        if (role === 'b' && clocks.blackMs <= 0) {
+          await this.finalizeGame(state, 'white', 'timeout', nowMs);
+          return;
+        }
+      }
+
+      const rules = new ChessRules();
+      if (state.pgn) {
+        rules.loadPgn(state.pgn);
+      } else {
+        rules.loadFen(state.fen);
+      }
+
+      const moved = rules.makeMove(
+        String(payload.from || ''),
+        String(payload.to || ''),
+        payload.promotion,
+      );
+      if (!moved) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Illegal move.' }));
+        return;
+      }
+
+      // Update authoritative clocks with Fischer increment
+      let nextWhiteMs = clocks.whiteMs;
+      let nextBlackMs = clocks.blackMs;
+      if (state.baseSeconds > 0 && state.incrementSeconds > 0 && state.moves.length > 0) {
+        if (role === 'w') nextWhiteMs += state.incrementSeconds * 1000;
+        else nextBlackMs += state.incrementSeconds * 1000;
+      }
+
+      const nextFen = rules.fen();
+      const nextPgn = rules.pgn();
+      const entry: OnlineMoveEntry = {
+        ply: state.moves.length + 1,
+        uci: moved.uci,
+        san: moved.san,
+        fenAfter: nextFen,
+        whiteMs: nextWhiteMs,
+        blackMs: nextBlackMs,
+        playedAt: nowMs,
+      };
+
+      state.moves.push(entry);
+      state.fen = nextFen;
+      state.pgn = nextPgn;
+      state.turn = rules.turn();
+      state.whiteMs = nextWhiteMs;
+      state.blackMs = nextBlackMs;
+      state.turnStartedAt = nowMs;
+      state.drawOfferBy = null;
+
+      const gameStatus = rules.getStatus();
+      if (gameStatus.over) {
+        const res: 'white' | 'black' | 'draw' =
+          gameStatus.winner === 'w'
+            ? 'white'
+            : gameStatus.winner === 'b'
+              ? 'black'
+              : 'draw';
+        await this.finalizeGame(state, res, gameStatus.type ?? 'draw', nowMs);
+        return;
+      }
+
+      this.saveState(state);
+      await this.scheduleNextAlarm(state);
+      this.broadcastState(state);
+      return;
+    }
+
+    if (payload.type === 'resign' && state.status === 'active') {
+      const winner = role === 'w' ? 'black' : 'white';
+      await this.finalizeGame(state, winner, 'resign', nowMs);
+      return;
+    }
+
+    if (payload.type === 'offer_draw' && state.status === 'active') {
+      state.drawOfferBy = role;
+      this.saveState(state);
+      this.broadcastState(state);
+      return;
+    }
+
+    if (
+      payload.type === 'accept_draw' &&
+      state.status === 'active' &&
+      state.drawOfferBy &&
+      state.drawOfferBy !== role
+    ) {
+      await this.finalizeGame(state, 'draw', 'agreement', nowMs);
+      return;
+    }
+
+    if (payload.type === 'decline_draw' && state.status === 'active' && state.drawOfferBy) {
+      state.drawOfferBy = null;
+      this.saveState(state);
+      this.broadcastState(state);
+      return;
+    }
+
+    if (payload.type === 'claim_timeout' && state.status === 'active' && state.baseSeconds > 0) {
+      const clocks = this.computeLiveClocks(state, nowMs);
+      if (clocks.whiteMs <= 0) {
+        await this.finalizeGame(state, 'black', 'timeout', nowMs);
+      } else if (clocks.blackMs <= 0) {
+        await this.finalizeGame(state, 'white', 'timeout', nowMs);
+      }
+      return;
+    }
+
+    if (payload.type === 'request_rematch' && state.status === 'finished') {
+      if (!state.rematchVotes.includes(role)) {
+        state.rematchVotes.push(role);
+      }
+      if (
+        state.rematchVotes.includes('w') &&
+        state.rematchVotes.includes('b') &&
+        state.seats.w &&
+        state.seats.b
+      ) {
+        // Swap White & Black seats for fair rematch and update WebSocket attachments!
+        const prevW = state.seats.w;
+        const prevB = state.seats.b;
+        state.seats.w = prevB;
+        state.seats.b = prevW;
+
+        for (const sock of this.ctx.getWebSockets()) {
+          const sockAtt = sock.deserializeAttachment() as WsAttachment | null;
+          if (!sockAtt) continue;
+          if (sockAtt.role === 'w') {
+            sock.serializeAttachment({ ...sockAtt, role: 'b' });
+          } else if (sockAtt.role === 'b') {
+            sock.serializeAttachment({ ...sockAtt, role: 'w' });
+          }
+        }
+
+        const baseMs = state.baseSeconds * 1000;
+        state.status = 'active';
+        state.startedAt = nowMs;
+        state.finishedAt = null;
+        state.fen = STARTING_FEN;
+        state.pgn = '';
+        state.turn = 'w';
+        state.whiteMs = baseMs;
+        state.blackMs = baseMs;
+        state.turnStartedAt = nowMs;
+        state.moves = [];
+        state.drawOfferBy = null;
+        state.rematchVotes = [];
+        state.winner = null;
+        state.result = null;
+        state.termination = null;
+        state.ratingUpdate = null;
+        state.ratedRecorded = false;
+        state.ratedActive = Boolean(
+          state.ratedRequested &&
+            state.seats.w.authenticated &&
+            state.seats.b.authenticated &&
+            state.seats.w.playerId &&
+            state.seats.b.playerId &&
+            state.seats.w.playerId !== state.seats.b.playerId,
+        );
+      }
+      this.saveState(state);
+      await this.scheduleNextAlarm(state);
+      this.broadcastState(state);
+    }
+  }
+
+  override async webSocketClose(): Promise<void> {
+    const state = this.loadState();
+    if (!state) return;
+    this.broadcastState(state);
+  }
+
+  override async webSocketError(): Promise<void> {
+    const state = this.loadState();
+    if (!state) return;
+    this.broadcastState(state);
+  }
+
+  /** Alarm handler: enforces exact clock timeouts and purges stale rooms. */
+  override async alarm(): Promise<void> {
+    const state = this.loadState();
+    if (!state) return;
+
+    const nowMs = Date.now();
+    if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0) {
+      const clocks = this.computeLiveClocks(state, nowMs);
+      if (clocks.whiteMs <= 0) {
+        await this.finalizeGame(state, 'black', 'timeout', nowMs);
+        return;
+      }
+      if (clocks.blackMs <= 0) {
+        await this.finalizeGame(state, 'white', 'timeout', nowMs);
+        return;
+      }
+    }
+
+    const inactiveMs = nowMs - state.updatedAt;
+    const shouldExpire =
+      (state.status === 'waiting' && inactiveMs >= WAITING_EXPIRY_MS) ||
+      (state.status === 'finished' && inactiveMs >= FINISHED_EXPIRY_MS);
+
+    if (shouldExpire && this.ctx.getWebSockets().length === 0) {
+      this.ctx.storage.sql.exec('DELETE FROM room_state');
+      return;
+    }
+
+    await this.scheduleNextAlarm(state);
+  }
+}

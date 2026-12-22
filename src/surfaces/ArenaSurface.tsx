@@ -5,6 +5,7 @@ import {
   Cpu,
   Flag,
   Flame,
+  Globe,
   Heart,
   Lightbulb,
   Microscope,
@@ -19,6 +20,7 @@ import {
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { MoveHistoryPanel } from '../components/MoveHistoryPanel';
+import { OnlineArenaPanel } from '../components/OnlineArenaPanel';
 import { soundEngine } from '../core/audio/SoundEngine';
 import {
   ChessRules,
@@ -52,7 +54,7 @@ import { Modal } from '../design-system/components/Modal';
 import { PUZZLE_BANK } from '../data/puzzles';
 import { useApp } from '../state/AppContext';
 
-type ArenaTab = 'play' | 'rush' | 'analysis';
+type ArenaTab = 'play' | 'online' | 'rush' | 'analysis';
 type PlaySubMode = 'ai' | 'friend';
 
 interface TimeControlOption {
@@ -109,6 +111,7 @@ export const ArenaSurface: React.FC = () => {
 
   // Top-level Arena mode
   const [activeTab, setActiveTab] = useState<ArenaTab>('play');
+  const [pendingOnlineRoom, setPendingOnlineRoom] = useState<string | null>(null);
 
   // ==================== PLAY (AI & FRIEND) STATE ====================
   const [inMatch, setInMatch] = useState<boolean>(false);
@@ -264,6 +267,12 @@ export const ArenaSurface: React.FC = () => {
         void runLabAnalysis(r.fen());
       } else {
         void runLabAnalysis(labFen);
+      }
+    } else if (arenaIntent.tab === 'online') {
+      setInMatch(false);
+      setActiveTab('online');
+      if (arenaIntent.roomCode) {
+        setPendingOnlineRoom(arenaIntent.roomCode);
       }
     } else if (arenaIntent.tab === 'friend') {
       setPlayMode('friend');
@@ -964,6 +973,15 @@ export const ArenaSurface: React.FC = () => {
             {es ? 'Jugar Partida' : 'Play Match'}
           </button>
           <button
+            id="arena-tab-online"
+            type="button"
+            className={`eq-pill ${activeTab === 'online' ? 'eq-pill--active' : ''}`}
+            onClick={() => setActiveTab('online')}
+          >
+            <Globe size={15} />
+            {es ? 'Online Amigo' : 'Online Friend'}
+          </button>
+          <button
             id="arena-tab-rush"
             type="button"
             className={`eq-pill ${activeTab === 'rush' ? 'eq-pill--active' : ''}`}
@@ -990,6 +1008,14 @@ export const ArenaSurface: React.FC = () => {
             : t(user.locale, 'stockfishLoading')}
         </span>
       </div>
+
+      {/* ==================== TAB 1B: REAL-TIME ONLINE MULTIPLAYER (DURABLE OBJECTS) ==================== */}
+      {activeTab === 'online' && (
+        <OnlineArenaPanel
+          initialRoomCode={pendingOnlineRoom}
+          onReviewPgn={(pgn) => loadPgnIntoLab(pgn)}
+        />
+      )}
 
       {/* ==================== TAB 1: PLAY (CONFIGURATOR OR LIVE MATCH) ==================== */}
       {activeTab === 'play' && !inMatch && (

@@ -70,27 +70,31 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Ensure Stockfish 19 lite-single WASM (~1.8MB) is fully precached for offline play
+          // Ensure Stockfish 19 lite-single WASM (~1.8MB) and self-hosted fonts are fully precached for offline play
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,wasm,webmanifest}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,wasm,woff2,webmanifest}'],
           cleanupOutdatedCaches: true,
           navigateFallback: `${base}index.html`,
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'eloquest-google-fonts',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: { statuses: [0, 200] },
-              },
-            },
-          ],
+          navigateFallbackDenylist: [/^\/api\//, /^\/privacy$/, /^\/terms$/],
         },
       }),
     ],
+    server: {
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:8787',
+          changeOrigin: true,
+          ws: true,
+        },
+        '/privacy': {
+          target: 'http://127.0.0.1:8787',
+          changeOrigin: true,
+        },
+        '/terms': {
+          target: 'http://127.0.0.1:8787',
+          changeOrigin: true,
+        },
+      },
+    },
   };
 });

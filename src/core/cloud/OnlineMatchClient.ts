@@ -1,0 +1,256 @@
+/**
+ * Framework-agnostic WebSocket client for Cloudflare Durable Object MatchRooms.
+ * Handles seatToken persistence across reconnects, automatic reconnect backoff, and typed state snapshots.
+ */
+
+import type { PieceColor, PromotionPiece } from '../storage/types';
+
+export interface OnlineSeat {
+  authenticated: boolean;
+  displayName: string;
+  tag: string | null;
+  pvpElo: number;
+  connected: boolean;
+}
+
+export interface OnlineMoveItem {
+  ply: number;
+  uci: string;
+  san: string;
+  fenAfter: string;
+  whiteMs: number;
+  blackMs: number;
+  playedAt: number;
+}
+
+export interface OnlineRatingUpdate {
+  whiteDelta: number;
+  blackDelta: number;
+  whiteNewElo: number;
+  blackNewElo: number;
+}
+
+export interface OnlineRoomSnapshot {
+  roomCode: string;
+  status: 'waiting' | 'active' | 'finished';
+  timeControlLabel: string;
+  baseSeconds: number;
+  incrementSeconds: number;
+  ratedRequested: boolean;
+  ratedActive: boolean;
+  fen: string;
+  pgn: string;
+  turn: PieceColor;
+  whiteMs: number;
+  blackMs: number;
+  clockRunning: boolean;
+  white: OnlineSeat | null;
+  black: OnlineSeat | null;
+  moves: OnlineMoveItem[];
+  drawOfferBy: PieceColor | null;
+  rematchVotes: PieceColor[];
+  winner: PieceColor | null;
+  result: 'white' | 'black' | 'draw' | null;
+  termination: string | null;
+  ratingUpdate: OnlineRatingUpdate | null;
+}
+
+export interface OnlineRoomEventPayload {
+  serverTime: number;
+  yourRole: 'w' | 'b' | 'spectator';
+  seatToken: string | null;
+  room: OnlineRoomSnapshot;
+}
+
+export type OnlineConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'closed';
+
+interface OnlineClientCallbacks {
+  onState: (payload: OnlineRoomEventPayload) => void;
+  onStatus: (status: OnlineConnectionStatus) => void;
+  onError: (message: string) => void;
+}
+
+const SEAT_STORAGE_PREFIX = 'eloquest_seat_';
+
+function readStoredSeatToken(roomCode: string): string {
+  try {
+    return sessionStorage.getItem(`${SEAT_STORAGE_PREFIX}${roomCode}`) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveStoredSeatToken(roomCode: string, token: string | null): void {
+  if (!token) return;
+  try {
+    sessionStorage.setItem(`${SEAT_STORAGE_PREFIX}${roomCode}`, token);
+  } catch {
+    // Ignore restricted storage mode
+  }
+}
+
+export class OnlineMatchClient {
+  private ws: WebSocket | null = null;
+  private roomCode = '';
+  private displayName = 'Player';
+  private callbacks: OnlineClientCallbacks;
+  private closedByUser = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(callbacks: OnlineClientCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  connect(roomCode: string, displayName: string): void {
+    this.disconnect();
+    this.closedByUser = false;
+    this.reconnectAttempts = 0;
+    this.roomCode = roomCode.trim().toUpperCase();
+    this.displayName = displayName.trim() || 'Player';
+    this.openSocket(false);
+  }
+
+  private openSocket(isReconnect: boolean): void {
+    if (this.closedByUser || !this.roomCode) return;
+    this.callbacks.onStatus(isReconnect ? 'reconnecting' : 'connecting');
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const seatToken = readStoredSeatToken(this.roomCode);
+    const params = new URLSearchParams({
+      name: this.displayName,
+    });
+    if (seatToken) params.set('seatToken', seatToken);
+
+    const wsUrl = `${protocol}//${window.location.host}/api/rooms/${encodeURIComponent(this.roomCode)}/ws?${params.toString()}`;
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempts = 0;
+        this.callbacks.onStatus('connected');
+        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as
+            | ({ type: 'state' } & OnlineRoomEventPayload)
+            | { type: 'error'; message: string }
+            | { type: 'pong'; serverTime: number };
+
+          if (parsed.type === 'state') {
+            saveStoredSeatToken(this.roomCode, parsed.seatToken);
+            this.callbacks.onState({
+              serverTime: parsed.serverTime,
+              yourRole: parsed.yourRole,
+              seatToken: parsed.seatToken,
+              room: parsed.room,
+            });
+          } else if (parsed.type === 'error') {
+            this.callbacks.onError(parsed.message);
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      ws.onerror = () => {
+        // Error is followed by onclose which manages reconnection
+      };
+
+      ws.onclose = (ev) => {
+        if (this.pingTimer) {
+          clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
+        if (this.closedByUser) {
+          this.callbacks.onStatus('closed');
+          return;
+        }
+        if (ev.code === 1008 || this.reconnectAttempts >= 6) {
+          this.callbacks.onStatus('closed');
+          this.callbacks.onError('Connection closed. Room may have expired.');
+          return;
+        }
+        this.reconnectAttempts += 1;
+        const delayMs = Math.min(8000, 600 * Math.pow(1.6, this.reconnectAttempts));
+        this.callbacks.onStatus('reconnecting');
+        this.reconnectTimer = setTimeout(() => {
+          this.openSocket(true);
+        }, delayMs);
+      };
+    } catch {
+      this.callbacks.onStatus('closed');
+      this.callbacks.onError('Could not connect to multiplayer room.');
+    }
+  }
+
+  private send(payload: Record<string, unknown>): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  sendMove(from: string, to: string, promotion?: PromotionPiece): void {
+    this.send({ type: 'move', from, to, promotion });
+  }
+
+  resign(): void {
+    this.send({ type: 'resign' });
+  }
+
+  offerDraw(): void {
+    this.send({ type: 'offer_draw' });
+  }
+
+  acceptDraw(): void {
+    this.send({ type: 'accept_draw' });
+  }
+
+  declineDraw(): void {
+    this.send({ type: 'decline_draw' });
+  }
+
+  claimTimeout(): void {
+    this.send({ type: 'claim_timeout' });
+  }
+
+  requestRematch(): void {
+    this.send({ type: 'request_rematch' });
+  }
+
+  disconnect(): void {
+    this.closedByUser = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'Client disconnect');
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+    this.callbacks.onStatus('idle');
+  }
+}

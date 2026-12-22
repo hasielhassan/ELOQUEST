@@ -4,9 +4,15 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { soundEngine } from '../core/audio/SoundEngine';
+import {
+  cloudService,
+  type CloudConfig,
+  type CloudPlayerProfile,
+} from '../core/cloud/CloudService';
 import {
   stockfishService,
   type EngineStatus,
@@ -41,10 +47,11 @@ export interface ToastMessage {
 }
 
 export interface ArenaLaunchIntent {
-  tab?: 'setup' | 'ai' | 'friend' | 'rush' | 'analysis';
+  tab?: 'setup' | 'ai' | 'friend' | 'online' | 'rush' | 'analysis';
   pgn?: string;
   fen?: string;
   reviewGameId?: string;
+  roomCode?: string;
 }
 
 export interface LearnLaunchIntent {
@@ -62,6 +69,13 @@ interface AppContextValue {
   arenaIntent: ArenaLaunchIntent | null;
   learnIntent: LearnLaunchIntent | null;
   installGuideOpen: boolean;
+  cloudConfig: CloudConfig | null;
+  cloudUser: CloudPlayerProfile | null;
+  cloudLoading: boolean;
+  cloudSyncing: boolean;
+  cloudSyncNote: string | null;
+  nameConflictSuggested: boolean;
+  dismissNameConflict: () => void;
   setInstallGuideOpen: (open: boolean) => void;
   clearArenaIntent: () => void;
   clearLearnIntent: () => void;
@@ -86,14 +100,27 @@ interface AppContextValue {
   exportBackup: () => string;
   importBackup: (raw: string) => boolean;
   triggerPwaInstall: () => Promise<void>;
+  startGoogleSignIn: (returnTo?: 'profile' | 'arena') => void;
+  refreshCloudSession: () => Promise<CloudPlayerProfile | null>;
+  updateCloudDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
+  syncCloudCheckin: (silent?: boolean) => Promise<boolean>;
+  logoutCloud: () => Promise<void>;
+  deleteCloudAccount: () => Promise<boolean>;
 }
 
 const VALID_ROUTES: AppRoute[] = ['home', 'learn', 'arena', 'profile'];
 
-function readRouteFromHash(): AppRoute {
-  if (typeof window === 'undefined') return 'home';
-  const cleaned = window.location.hash.replace(/^#\/?/, '').split('?')[0] as AppRoute;
-  return VALID_ROUTES.includes(cleaned) ? cleaned : 'home';
+function parseHashLocation(): { route: AppRoute; params: URLSearchParams } {
+  if (typeof window === 'undefined') {
+    return { route: 'home', params: new URLSearchParams() };
+  }
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  const [pathPart, queryPart] = raw.split('?');
+  const cleaned = pathPart as AppRoute;
+  return {
+    route: VALID_ROUTES.includes(cleaned) ? cleaned : 'home',
+    params: new URLSearchParams(queryPart ?? ''),
+  };
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -102,15 +129,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [user, setUser] = useState<UserState>(() => loadUserState());
-  const [route, setRoute] = useState<AppRoute>(() => readRouteFromHash());
+  const [route, setRoute] = useState<AppRoute>(() => parseHashLocation().route);
   const [engineStatus, setEngineStatus] = useState<EngineStatus>(() =>
     stockfishService.getStatus(),
   );
   const [pwa, setPwa] = useState<PwaState>(() => pwaManager.getState());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [arenaIntent, setArenaIntent] = useState<ArenaLaunchIntent | null>(null);
+  const [arenaIntent, setArenaIntent] = useState<ArenaLaunchIntent | null>(() => {
+    const { route: initialRoute, params } = parseHashLocation();
+    const room = params.get('room');
+    if (initialRoute === 'arena' && room) {
+      return { tab: 'online', roomCode: room.trim().toUpperCase() };
+    }
+    return null;
+  });
   const [learnIntent, setLearnIntent] = useState<LearnLaunchIntent | null>(null);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  // Optional Cloud state (gracefully null when offline or running static-only)
+  const [cloudConfig, setCloudConfig] = useState<CloudConfig | null>(null);
+  const [cloudUser, setCloudUser] = useState<CloudPlayerProfile | null>(null);
+  const [cloudLoading, setCloudLoading] = useState<boolean>(true);
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+  const [cloudSyncNote, setCloudSyncNote] = useState<string | null>(null);
+  const [nameConflictSuggested, setNameConflictSuggested] = useState<boolean>(false);
+  const userRef = useRef<UserState>(user);
+  userRef.current = user;
 
   // Apply theme, sound, and language attributes to document
   useEffect(() => {
@@ -120,35 +164,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     saveUserState(user);
   }, [user]);
 
-  // Boot Stockfish 19 WASM in background & initialize PWA listeners
-  useEffect(() => {
-    pwaManager.init();
-    const unsubPwa = pwaManager.subscribe(setPwa);
-    const unsubEngine = stockfishService.subscribeStatus(setEngineStatus);
-    // Warm up Stockfish silently so first move is instant
-    void stockfishService.init().catch(() => {
-      // Status listener records error state gracefully
-    });
-
-    const onHashChange = () => {
-      setRoute(readRouteFromHash());
-    };
-    window.addEventListener('hashchange', onHashChange);
-
-    return () => {
-      unsubPwa();
-      unsubEngine();
-      window.removeEventListener('hashchange', onHashChange);
-    };
-  }, []);
-
   const pushToast = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3000);
+      }, 3400);
     },
     [],
   );
@@ -161,6 +183,166 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const syncCloudCheckin = useCallback(
+    async (silent = false): Promise<boolean> => {
+      const snapshot = userRef.current;
+      setCloudSyncing(true);
+      try {
+        const res = await cloudService.checkinProgress({
+          trainingElo: snapshot.elo,
+          trainingRd: snapshot.ratingDeviation,
+          xp: snapshot.xp,
+          gamesPlayed: snapshot.gamesPlayed,
+          wins: snapshot.wins,
+          draws: snapshot.draws,
+          losses: snapshot.losses,
+        });
+        if (!res || !res.ok || !res.player) {
+          if (!silent) {
+            pushToast(
+              snapshot.locale === 'es'
+                ? 'Sincronización en la nube no disponible (modo local activo)'
+                : 'Cloud check-in unavailable (local mode active)',
+              'info',
+            );
+          }
+          return false;
+        }
+        setCloudUser(res.player);
+        setCloudSyncNote(res.note ?? null);
+        if (!silent) {
+          pushToast(
+            res.throttled
+              ? snapshot.locale === 'es'
+                ? 'Perfil ya sincronizado hace unos segundos'
+                : 'Already checked in a few seconds ago'
+              : snapshot.locale === 'es'
+                ? `Check-in validado · ${res.player.weeklyXp} XP esta semana`
+                : `Check-in verified · ${res.player.weeklyXp} XP this week`,
+            'xp',
+          );
+        }
+        return true;
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const refreshCloudSession = useCallback(async (): Promise<CloudPlayerProfile | null> => {
+    setCloudLoading(true);
+    try {
+      const [cfg, me] = await Promise.all([
+        cloudService.getConfig(),
+        cloudService.getMe(),
+      ]);
+      setCloudConfig(cfg);
+      const profile = me?.authenticated ? me.player : null;
+      setCloudUser(profile);
+      if (profile) {
+        setUser((prev) =>
+          prev.name === 'Player' && profile.displayName !== 'Player'
+            ? { ...prev, name: profile.displayName }
+            : prev,
+        );
+      }
+      return profile;
+    } finally {
+      setCloudLoading(false);
+    }
+  }, []);
+
+  // Boot Stockfish 19 WASM, PWA listeners, hash deep-links, and optional cloud discovery
+  useEffect(() => {
+    pwaManager.init();
+    const unsubPwa = pwaManager.subscribe(setPwa);
+    const unsubEngine = stockfishService.subscribeStatus(setEngineStatus);
+    void stockfishService.init().catch(() => {
+      // Status listener records error state gracefully
+    });
+
+    // If a visitor lands directly on a multiplayer invite link, let them jump right into the room
+    const initial = parseHashLocation();
+    const initialRoom = initial.params.get('room');
+    if (initial.route === 'arena' && initialRoom) {
+      setUser((prev) => (prev.onboarded ? prev : { ...prev, onboarded: true }));
+    }
+
+    // Check optional cloud status & handle Google OAuth redirect feedback
+    const cloudFlag = initial.params.get('cloud');
+    const cloudError = initial.params.get('cloudError');
+
+    void refreshCloudSession().then((profile) => {
+      const es = userRef.current.locale === 'es';
+      if (cloudError) {
+        pushToast(
+          cloudError === 'cancelled'
+            ? es
+              ? 'Inicio de sesión con Google cancelado — sigues en modo local'
+              : 'Google sign-in cancelled — continuing locally'
+            : es
+              ? 'No se pudo completar el inicio de sesión con Google'
+              : 'Could not complete Google sign-in',
+          'error',
+        );
+        window.history.replaceState(null, '', `#/${initial.route}`);
+        return;
+      }
+
+      if (profile && cloudFlag) {
+        setUser((prev) => ({
+          ...prev,
+          onboarded: true,
+          name: profile.displayName,
+        }));
+        if (cloudFlag === 'name-taken' || profile.duplicateNameCount > 1) {
+          setNameConflictSuggested(true);
+          pushToast(
+            es
+              ? `Cuenta creada (${profile.displayName}#${profile.tag}) · Hay otro jugador con ese apodo`
+              : `Registered as ${profile.displayName}#${profile.tag} · Another player shares this name`,
+            'info',
+          );
+        } else if (cloudFlag === 'registered') {
+          pushToast(
+            es
+              ? `Identidad en la nube creada: ${profile.displayName}#${profile.tag}`
+              : `Cloud identity reserved: ${profile.displayName}#${profile.tag}`,
+            'level',
+          );
+        } else {
+          pushToast(
+            es
+              ? `Bienvenido de nuevo, ${profile.displayName}#${profile.tag}`
+              : `Welcome back, ${profile.displayName}#${profile.tag}`,
+            'xp',
+          );
+        }
+        // Automatically perform an initial validated check-in of local training stats
+        void syncCloudCheckin(true);
+        window.history.replaceState(null, '', `#/${initial.route}`);
+      }
+    });
+
+    const onHashChange = () => {
+      const parsed = parseHashLocation();
+      setRoute(parsed.route);
+      const room = parsed.params.get('room');
+      if (parsed.route === 'arena' && room) {
+        setUser((prev) => (prev.onboarded ? prev : { ...prev, onboarded: true }));
+        setArenaIntent({ tab: 'online', roomCode: room.trim().toUpperCase() });
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+
+    return () => {
+      unsubPwa();
+      unsubEngine();
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [pushToast, refreshCloudSession, syncCloudCheckin]);
 
   const openArenaWithIntent = useCallback(
     (intent: ArenaLaunchIntent) => {
@@ -387,6 +569,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setInstallGuideOpen(true);
   }, [pwa.canInstallNative, pushToast, user.locale]);
 
+  const startGoogleSignIn = useCallback(
+    (returnTo: 'profile' | 'arena' = 'profile') => {
+      const url = cloudService.buildGoogleSignInUrl(userRef.current.name, returnTo);
+      window.location.assign(url);
+    },
+    [],
+  );
+
+  const updateCloudDisplayName = useCallback(
+    async (displayName: string): Promise<{ ok: boolean; error?: string }> => {
+      const trimmed = displayName.trim();
+      if (trimmed.length < 2 || trimmed.length > 24) {
+        return {
+          ok: false,
+          error:
+            userRef.current.locale === 'es'
+              ? 'El apodo debe tener entre 2 y 24 caracteres.'
+              : 'Display name must be between 2 and 24 characters.',
+        };
+      }
+      // Always update local name immediately
+      setUser((prev) => ({ ...prev, name: trimmed }));
+
+      if (!cloudUser) {
+        pushToast(
+          userRef.current.locale === 'es'
+            ? 'Nombre local actualizado'
+            : 'Local display name updated',
+          'xp',
+        );
+        return { ok: true };
+      }
+
+      const res = await cloudService.updateDisplayName(trimmed);
+      if (!res.ok || !res.player) {
+        return { ok: false, error: res.error ?? 'Could not update cloud display name.' };
+      }
+      setCloudUser(res.player);
+      setNameConflictSuggested(res.player.duplicateNameCount > 1);
+      pushToast(
+        userRef.current.locale === 'es'
+          ? `Apodo actualizado: ${res.player.displayName}#${res.player.tag}`
+          : `Display name updated: ${res.player.displayName}#${res.player.tag}`,
+        'xp',
+      );
+      return { ok: true };
+    },
+    [cloudUser, pushToast],
+  );
+
+  const logoutCloud = useCallback(async () => {
+    await cloudService.logout();
+    setCloudUser(null);
+    setCloudSyncNote(null);
+    setNameConflictSuggested(false);
+    pushToast(
+      userRef.current.locale === 'es'
+        ? 'Sesión en la nube cerrada · Tu progreso local sigue intacto'
+        : 'Signed out of cloud · Your local progress stays intact',
+      'info',
+    );
+  }, [pushToast]);
+
+  const deleteCloudAccount = useCallback(async (): Promise<boolean> => {
+    const ok = await cloudService.deleteAccount();
+    if (!ok) {
+      pushToast(
+        userRef.current.locale === 'es'
+          ? 'No se pudo eliminar la cuenta en la nube'
+          : 'Could not delete cloud account',
+        'error',
+      );
+      return false;
+    }
+    setCloudUser(null);
+    setCloudSyncNote(null);
+    setNameConflictSuggested(false);
+    pushToast(
+      userRef.current.locale === 'es'
+        ? 'Cuenta en la nube eliminada permanentemente · Datos locales conservados'
+        : 'Cloud account permanently deleted · Local device data preserved',
+      'info',
+    );
+    return true;
+  }, [pushToast]);
+
+  const dismissNameConflict = useCallback(() => {
+    setNameConflictSuggested(false);
+  }, []);
+
   const value = useMemo<AppContextValue>(
     () => ({
       user,
@@ -397,6 +669,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       arenaIntent,
       learnIntent,
       installGuideOpen,
+      cloudConfig,
+      cloudUser,
+      cloudLoading,
+      cloudSyncing,
+      cloudSyncNote,
+      nameConflictSuggested,
+      dismissNameConflict,
       setInstallGuideOpen,
       clearArenaIntent: () => setArenaIntent(null),
       clearLearnIntent: () => setLearnIntent(null),
@@ -421,6 +700,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       exportBackup,
       importBackup,
       triggerPwaInstall,
+      startGoogleSignIn,
+      refreshCloudSession,
+      updateCloudDisplayName,
+      syncCloudCheckin,
+      logoutCloud,
+      deleteCloudAccount,
     }),
     [
       user,
@@ -431,6 +716,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       arenaIntent,
       learnIntent,
       installGuideOpen,
+      cloudConfig,
+      cloudUser,
+      cloudLoading,
+      cloudSyncing,
+      cloudSyncNote,
+      nameConflictSuggested,
+      dismissNameConflict,
       navigate,
       openArenaWithIntent,
       openLearnWithIntent,
@@ -452,6 +744,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       exportBackup,
       importBackup,
       triggerPwaInstall,
+      startGoogleSignIn,
+      refreshCloudSession,
+      updateCloudDisplayName,
+      syncCloudCheckin,
+      logoutCloud,
+      deleteCloudAccount,
     ],
   );
 
