@@ -16,7 +16,10 @@ import { EloChart } from '../components/EloChart';
 import { RadarChart } from '../components/RadarChart';
 import { t } from '../core/i18n/translations';
 import type { BoardThemeId } from '../core/storage/types';
-import { getPlayerTier } from '../core/training/RatingEngine';
+import {
+  getPlayerTier,
+  isProvisionalRating,
+} from '../core/training/RatingEngine';
 import { Modal } from '../design-system/components/Modal';
 import { ProgressRing } from '../design-system/components/ProgressRing';
 import { buildWeeklyLeaderboard } from '../data/league';
@@ -161,7 +164,17 @@ export const ProfileSurface: React.FC = () => {
             <h2 style={{ fontSize: '1.45rem' }}>{user.name}</h2>
             <p style={{ fontSize: '0.84rem', color: 'var(--text-on-hero-muted)', marginTop: 2 }}>
               {getPlayerTier(user.elo, user.locale)} · LVL {user.level} · ELO {user.elo}
+              {isProvisionalRating(user.ratingDeviation, user.gamesPlayed)
+                ? ` (±${user.ratingDeviation} · ${es ? 'Provisional' : 'Provisional'})`
+                : ''}
             </p>
+            {typeof user.puzzleRating === 'number' && (
+              <p style={{ fontSize: '0.74rem', color: 'var(--text-on-hero-muted)', opacity: 0.85, marginTop: 3 }}>
+                {es
+                  ? `Rating táctico de calibración: ${user.puzzleRating}`
+                  : `Placement puzzle rating: ${user.puzzleRating}`}
+              </p>
+            )}
           </div>
 
           <div

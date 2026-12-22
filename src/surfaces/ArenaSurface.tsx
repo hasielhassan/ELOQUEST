@@ -398,7 +398,13 @@ export const ArenaSurface: React.FC = () => {
 
     const eloDelta =
       playMode === 'ai'
-        ? calculateEloDelta(user.elo, botPreset.elo, result, user.gamesPlayed)
+        ? calculateEloDelta(
+            user.elo,
+            botPreset.elo,
+            result,
+            user.gamesPlayed,
+            user.ratingDeviation,
+          )
         : 0;
     const xpEarned = result === 'win' ? 120 : result === 'draw' ? 75 : 45;
 

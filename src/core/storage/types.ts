@@ -85,17 +85,28 @@ export interface Puzzle {
   coachSuccess: Record<Locale, string>;
 }
 
+export type ExperienceLevel = 'new' | 'beginner' | 'intermediate' | 'club';
+
 export interface DiagnosticTest {
   id: string;
-  levelLabel: Record<Locale, string>;
-  title: Record<Locale, string>;
-  prompt: Record<Locale, string>;
-  fen: string;
-  solution: string[];
-  hintText: Record<Locale, string>;
-  hintArrow: BoardArrow;
-  eloPoints: number;
+  /** Calibrated Glicko-2 puzzle rating (600–2150 puzzle-rating scale). */
+  rating: number;
+  /** Uncertainty of the puzzle's own rating (typically 60–80). */
+  rd: number;
+  /** Reference median solve time in seconds for telemetry weighting. */
+  medianTimeSec: number;
+  /** Short motif/theme tag used for diversity weighting & post-puzzle reveal. */
+  motif: string;
+  /** Skill domain updated on the player's radar. */
   skill: keyof PlayerSkills;
+  levelLabel: Record<Locale, string>;
+  /** Revealed AFTER the puzzle completes so the prompt stays blind. */
+  title: Record<Locale, string>;
+  /** Post-move coaching explanation shown after solve/fail. */
+  explanation: Record<Locale, string>;
+  fen: string;
+  /** UCI moves alternating player -> opponent -> player ... */
+  solution: string[];
 }
 
 export interface RoadmapNode {
@@ -172,6 +183,10 @@ export interface UserState {
   soundEnabled: boolean;
   showCoordinates: boolean;
   elo: number;
+  /** Glicko-2 rating deviation (RD). > 95 or < 5 AI games is treated as Provisional. */
+  ratingDeviation: number;
+  /** Last measured tactical puzzle rating from placement test (optional). */
+  puzzleRating?: number;
   xp: number;
   level: number;
   streak: number;

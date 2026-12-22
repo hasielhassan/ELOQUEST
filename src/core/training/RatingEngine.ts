@@ -35,18 +35,53 @@ export function computeNextStreak(
   return { streak: 1, lastActiveDate: todayKey };
 }
 
+export const PROVISIONAL_RD_THRESHOLD = 95;
+export const PROVISIONAL_GAMES_THRESHOLD = 5;
+
+export function isProvisionalRating(
+  ratingDeviation: number,
+  gamesPlayed: number,
+): boolean {
+  return (
+    ratingDeviation > PROVISIONAL_RD_THRESHOLD ||
+    gamesPlayed < PROVISIONAL_GAMES_THRESHOLD
+  );
+}
+
 /**
- * Standard Elo rating update with K-factor scaling for newer players.
+ * Shrinks Rating Deviation (RD) after each rated Stockfish game so a player's
+ * provisional rating converges cleanly over their first 5–10 matches.
+ */
+export function updateRatingDeviationAfterGame(currentRd: number): number {
+  const safeRd = Number.isFinite(currentRd) ? currentRd : 180;
+  return Math.max(55, Math.round(safeRd * 0.84));
+}
+
+/**
+ * Standard Elo rating update with provisional Glicko-2 RD / K-factor scaling
+ * so newly placed players converge rapidly during their first 5 matches.
  */
 export function calculateEloDelta(
   playerElo: number,
   opponentElo: number,
   result: 'win' | 'draw' | 'loss',
   gamesPlayed: number,
+  ratingDeviation?: number,
 ): number {
   const expected = 1 / (1 + Math.pow(10, (opponentElo - playerElo) / 400));
   const actual = result === 'win' ? 1 : result === 'draw' ? 0.5 : 0;
-  const kFactor = gamesPlayed < 15 ? 36 : gamesPlayed < 40 ? 28 : 20;
+  const rd = ratingDeviation ?? (gamesPlayed < 5 ? 160 : 80);
+  let kFactor: number;
+  if (gamesPlayed < PROVISIONAL_GAMES_THRESHOLD || rd > PROVISIONAL_RD_THRESHOLD) {
+    // Provisional period: responsive K between 44 and 64 based on RD
+    kFactor = Math.round(Math.min(64, Math.max(44, rd * 0.38)));
+  } else if (gamesPlayed < 15) {
+    kFactor = 36;
+  } else if (gamesPlayed < 40) {
+    kFactor = 28;
+  } else {
+    kFactor = 20;
+  }
   return Math.round(kFactor * (actual - expected));
 }
 

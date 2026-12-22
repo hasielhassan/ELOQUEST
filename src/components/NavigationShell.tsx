@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import brandIcon from '../assets/brand-icon.png';
 import { t } from '../core/i18n/translations';
-import { getPlayerTier, getXpProgressInLevel } from '../core/training/RatingEngine';
+import {
+  getPlayerTier,
+  getXpProgressInLevel,
+  isProvisionalRating,
+} from '../core/training/RatingEngine';
 import type { AppRoute } from '../core/storage/types';
 import { useApp } from '../state/AppContext';
 
@@ -40,6 +44,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
 
   const xpInfo = getXpProgressInLevel(user.xp);
   const tier = getPlayerTier(user.elo, user.locale);
+  const provisional = isProvisionalRating(user.ratingDeviation, user.gamesPlayed);
   const initials =
     user.name
       .trim()
@@ -171,8 +176,19 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
           </div>
           <div className="eq-row-between" style={{ fontSize: '0.76rem' }}>
             <span style={{ opacity: 0.82 }}>{user.xp} XP</span>
-            <span className="eq-mono" style={{ fontWeight: 800, color: 'var(--eq-gold-400)' }}>
+            <span
+              className="eq-mono"
+              style={{ fontWeight: 800, color: 'var(--eq-gold-400)' }}
+              title={
+                provisional
+                  ? user.locale === 'es'
+                    ? `ELO provisional (±${user.ratingDeviation}) — juega 5 partidas vs Stockfish para afinar`
+                    : `Provisional ELO (±${user.ratingDeviation}) — play 5 Stockfish games to lock in`
+                  : 'ELO Rating'
+              }
+            >
               ELO {user.elo}
+              {provisional ? '?' : ''}
             </span>
           </div>
         </div>
@@ -227,10 +243,17 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
 
             <div
               className="eq-badge eq-badge--forest eq-mono"
-              title="ELO Rating"
+              title={
+                provisional
+                  ? user.locale === 'es'
+                    ? `ELO provisional (±${user.ratingDeviation})`
+                    : `Provisional ELO (±${user.ratingDeviation})`
+                  : 'ELO Rating'
+              }
             >
               <Zap size={13} />
               {user.elo}
+              {provisional ? '?' : ''}
             </div>
 
             {/* Language switcher EN / ES */}

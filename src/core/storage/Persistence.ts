@@ -15,7 +15,8 @@ export function createDefaultState(): UserState {
     boardTheme: 'forest',
     soundEnabled: true,
     showCoordinates: true,
-    elo: 850,
+    elo: 800,
+    ratingDeviation: 240,
     xp: 50,
     level: 1,
     streak: 1,
@@ -36,11 +37,11 @@ export function createDefaultState(): UserState {
     draws: 0,
     losses: 0,
     skills: {
-      tactics: 56,
-      openings: 48,
-      endgames: 44,
-      vision: 52,
-      precision: 64,
+      tactics: 40,
+      openings: 38,
+      endgames: 36,
+      vision: 40,
+      precision: 42,
     },
     dailyMissions: {
       dateKey: today,
@@ -48,7 +49,7 @@ export function createDefaultState(): UserState {
       lessonDone: false,
       aiGamePlayed: false,
     },
-    eloHistory: [820, 850],
+    eloHistory: [800],
     accuracyHistory: [74, 79],
     gameArchive: [],
   };
@@ -78,10 +79,18 @@ export function loadUserState(): UserState {
             aiGamePlayed: false,
           };
 
+    const inferredRd =
+      typeof parsed.ratingDeviation === 'number' && Number.isFinite(parsed.ratingDeviation)
+        ? parsed.ratingDeviation
+        : (parsed.gamesPlayed ?? 0) >= 5
+          ? 85
+          : 180;
+
     return {
       ...defaults,
       ...parsed,
       version: CURRENT_VERSION,
+      ratingDeviation: inferredRd,
       streak: streakState.streak,
       lastActiveDate: streakState.lastActiveDate,
       dailyMissions,
@@ -93,9 +102,9 @@ export function loadUserState(): UserState {
       srsCards: parsed.srsCards ?? {},
       gameArchive: Array.isArray(parsed.gameArchive) ? parsed.gameArchive : [],
       eloHistory:
-        Array.isArray(parsed.eloHistory) && parsed.eloHistory.length >= 2
+        Array.isArray(parsed.eloHistory) && parsed.eloHistory.length >= 1
           ? parsed.eloHistory
-          : defaults.eloHistory,
+          : [parsed.elo ?? defaults.elo],
       accuracyHistory: Array.isArray(parsed.accuracyHistory)
         ? parsed.accuracyHistory
         : defaults.accuracyHistory,

@@ -11,7 +11,22 @@ import {
   calculateEloDelta,
   computeNextStreak,
   getLevelFromXp,
+  isProvisionalRating,
+  updateRatingDeviationAfterGame,
 } from '../training/RatingEngine';
+import {
+  createInitialGlicko2State,
+  evaluatePlacementAttempt,
+  finalizePlacement,
+  getFenTurn,
+  MAX_PLACEMENT_PUZZLES,
+  MIN_PLACEMENT_PUZZLES,
+  puzzleRatingToGameElo,
+  selectNextPlacementPuzzle,
+  shouldStopPlacement,
+  updateGlicko2,
+  type PlacementResponse,
+} from '../training/PlacementEngine';
 import { getDueCardIds, reviewSrsCard } from '../training/SrsScheduler';
 import { DIAGNOSTIC_TESTS } from '../../data/diagnostic';
 import { PUZZLE_BANK } from '../../data/puzzles';
@@ -118,7 +133,7 @@ describe('SrsScheduler & RatingEngine', () => {
     expect(due).toEqual(['p1']);
   });
 
-  it('tracks real calendar streaks and Elo deltas', () => {
+  it('tracks real calendar streaks, Elo deltas, and provisional RD convergence', () => {
     expect(computeNextStreak(3, '2026-12-20', '2026-12-21')).toEqual({
       streak: 4,
       lastActiveDate: '2026-12-21',
@@ -128,7 +143,169 @@ describe('SrsScheduler & RatingEngine', () => {
       lastActiveDate: '2026-12-21',
     });
     expect(calculateEloDelta(900, 1150, 'win', 5)).toBeGreaterThan(20);
+    // Provisional players get stronger K-factor adjustments
+    const provisionalGain = calculateEloDelta(900, 1150, 'win', 1, 180);
+    const establishedGain = calculateEloDelta(900, 1150, 'win', 25, 75);
+    expect(provisionalGain).toBeGreaterThan(establishedGain);
+    expect(isProvisionalRating(120, 2)).toBe(true);
+    expect(isProvisionalRating(80, 10)).toBe(false);
+    expect(updateRatingDeviationAfterGame(150)).toBeLessThan(150);
     expect(getLevelFromXp(500)).toBe(3);
+  });
+});
+
+describe('Glicko-2 CAT PlacementEngine', () => {
+  it('applies 2-try penalty, multi-move partial credit, and AFK-safe time bounds', () => {
+    const multiMove = DIAGNOSTIC_TESTS.find((d) => d.solution.length >= 3)!;
+    const fastClean = evaluatePlacementAttempt({
+      puzzle: multiMove,
+      solved: true,
+      skipped: false,
+      playerPliesCompleted: 2,
+      wrongMoves: 0,
+      solveTimeSec: 5,
+    });
+    expect(fastClean.score).toBe(1);
+    expect(fastClean.effectiveRating).toBeGreaterThan(multiMove.rating);
+
+    const slowClean = evaluatePlacementAttempt({
+      puzzle: multiMove,
+      solved: true,
+      skipped: false,
+      playerPliesCompleted: 2,
+      wrongMoves: 0,
+      solveTimeSec: 300,
+    });
+    expect(slowClean.score).toBeGreaterThanOrEqual(0.8);
+    expect(slowClean.score).toBeLessThan(1);
+
+    const secondTrySolve = evaluatePlacementAttempt({
+      puzzle: multiMove,
+      solved: true,
+      skipped: false,
+      playerPliesCompleted: 2,
+      wrongMoves: 1,
+      solveTimeSec: 18,
+    });
+    expect(secondTrySolve.score).toBeLessThan(0.5);
+    expect(secondTrySolve.score).toBeGreaterThan(0.2);
+
+    const partialMultiMove = evaluatePlacementAttempt({
+      puzzle: multiMove,
+      solved: false,
+      skipped: false,
+      playerPliesCompleted: 1,
+      wrongMoves: 2,
+      solveTimeSec: 20,
+    });
+    expect(partialMultiMove.score).toBeGreaterThan(0.2);
+    expect(partialMultiMove.score).toBeLessThan(0.55);
+
+    const fullMiss = evaluatePlacementAttempt({
+      puzzle: multiMove,
+      solved: false,
+      skipped: true,
+      playerPliesCompleted: 0,
+      wrongMoves: 0,
+      solveTimeSec: 10,
+    });
+    expect(fullMiss.score).toBe(0);
+  });
+
+  it('converges accurately in 12–15 puzzles across beginner, intermediate, and strong profiles', () => {
+    const simulate = (
+      experience: 'new' | 'beginner' | 'intermediate' | 'club',
+      truePuzzleStrength: number,
+    ) => {
+      let state = createInitialGlicko2State(experience);
+      const history: PlacementResponse[] = [];
+
+      while (
+        !shouldStopPlacement(
+          history.length,
+          state.rd,
+          DIAGNOSTIC_TESTS.length - history.length,
+        )
+      ) {
+        const next = selectNextPlacementPuzzle(DIAGNOSTIC_TESTS, state, history);
+        if (!next) break;
+        const solvedClean = truePuzzleStrength >= next.rating;
+        const closeSecondTry =
+          !solvedClean && truePuzzleStrength >= next.rating - 100;
+        const evalRes = evaluatePlacementAttempt({
+          puzzle: next,
+          solved: solvedClean || closeSecondTry,
+          skipped: false,
+          playerPliesCompleted:
+            solvedClean || closeSecondTry
+              ? Math.ceil(next.solution.length / 2)
+              : 0,
+          wrongMoves: solvedClean ? 0 : closeSecondTry ? 1 : 2,
+          solveTimeSec: next.medianTimeSec,
+        });
+        const resp: PlacementResponse = {
+          puzzleId: next.id,
+          puzzleRating: next.rating,
+          puzzleRd: next.rd,
+          effectiveRating: evalRes.effectiveRating,
+          skill: next.skill,
+          motif: next.motif,
+          color: getFenTurn(next.fen),
+          solved: solvedClean || closeSecondTry,
+          skipped: false,
+          playerPliesTotal: Math.ceil(next.solution.length / 2),
+          playerPliesCompleted:
+            solvedClean || closeSecondTry
+              ? Math.ceil(next.solution.length / 2)
+              : 0,
+          wrongMoves: solvedClean ? 0 : closeSecondTry ? 1 : 2,
+          solveTimeSec: next.medianTimeSec,
+          medianTimeSec: next.medianTimeSec,
+          score: evalRes.score,
+        };
+        history.push(resp);
+        state = updateGlicko2(state, [
+          {
+            opponentRating: resp.effectiveRating,
+            opponentRd: resp.puzzleRd,
+            score: resp.score,
+          },
+        ]);
+      }
+
+      const summary = finalizePlacement(experience, state, history);
+      return { summary, history };
+    };
+
+    // Even if a true beginner selects 'club', CAT overrides and places them low
+    const beginner = simulate('club', 760);
+    expect(beginner.history.length).toBeGreaterThanOrEqual(MIN_PLACEMENT_PUZZLES);
+    expect(beginner.history.length).toBeLessThanOrEqual(MAX_PLACEMENT_PUZZLES);
+    expect(beginner.summary.gameElo).toBeGreaterThanOrEqual(400);
+    expect(beginner.summary.gameElo).toBeLessThanOrEqual(660);
+
+    // Solid intermediate (~1350 puzzle strength -> ~940–1080 Game ELO)
+    const intermediate = simulate('beginner', 1350);
+    expect(intermediate.summary.gameElo).toBeGreaterThanOrEqual(850);
+    expect(intermediate.summary.gameElo).toBeLessThanOrEqual(1120);
+
+    // Ensure theme diversity across the test
+    const uniqueSkills = new Set(intermediate.history.map((h) => h.skill));
+    expect(uniqueSkills.size).toBeGreaterThanOrEqual(4);
+
+    // Strong club player (~2000 puzzle strength -> ~1420–1680 Game ELO)
+    const strong = simulate('intermediate', 2000);
+    expect(strong.summary.gameElo).toBeGreaterThanOrEqual(1380);
+    expect(strong.summary.gameElo).toBeLessThanOrEqual(1700);
+    expect(strong.summary.gameElo).toBeLessThan(strong.summary.puzzleRating);
+  });
+
+  it('maps puzzle rating downward realistically to game Elo', () => {
+    expect(puzzleRatingToGameElo(700)).toBeLessThan(500);
+    expect(puzzleRatingToGameElo(1300)).toBeGreaterThan(900);
+    expect(puzzleRatingToGameElo(1300)).toBeLessThan(1000);
+    expect(puzzleRatingToGameElo(1900)).toBeGreaterThan(1400);
+    expect(puzzleRatingToGameElo(1900)).toBeLessThan(1500);
   });
 });
 
@@ -144,14 +321,27 @@ describe('Pedagogical Dataset Integrity', () => {
     }
   });
 
-  it('verifies every onboarding diagnostic test is 100% FIDE legal', () => {
+  it('verifies every onboarding CAT diagnostic test is 100% FIDE legal and distinct from PUZZLE_BANK', () => {
+    expect(DIAGNOSTIC_TESTS.length).toBeGreaterThanOrEqual(30);
+    const puzzleFens = new Set(PUZZLE_BANK.map((p) => p.fen));
+    const seenIds = new Set<string>();
+    let blackCount = 0;
+
     for (const d of DIAGNOSTIC_TESTS) {
+      expect(seenIds.has(d.id), `Duplicate diagnostic id ${d.id}`).toBe(false);
+      seenIds.add(d.id);
+      expect(puzzleFens.has(d.fen), `Diagnostic ${d.id} duplicates PUZZLE_BANK FEN`).toBe(false);
+
       const rules = new ChessRules();
       expect(rules.loadFen(d.fen), `Invalid FEN in diagnostic ${d.id}`).toBe(true);
+      if (rules.turn() === 'b') blackCount += 1;
+
       for (const uci of d.solution) {
         const res = rules.makeUciMove(uci);
         expect(res, `Illegal move ${uci} in diagnostic ${d.id}`).not.toBeNull();
       }
     }
+
+    expect(blackCount).toBeGreaterThanOrEqual(8);
   });
 });

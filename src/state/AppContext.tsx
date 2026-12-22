@@ -28,7 +28,10 @@ import type {
   MethodologyId,
   UserState,
 } from '../core/storage/types';
-import { getLevelFromXp } from '../core/training/RatingEngine';
+import {
+  getLevelFromXp,
+  updateRatingDeviationAfterGame,
+} from '../core/training/RatingEngine';
 import { reviewSrsCard } from '../core/training/SrsScheduler';
 
 export interface ToastMessage {
@@ -239,6 +242,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const recordGameResult = useCallback((record: GameRecord) => {
     setUser((prev) => {
       const nextElo = Math.max(400, Math.min(2600, prev.elo + record.eloDelta));
+      const nextRd =
+        record.mode === 'stockfish'
+          ? updateRatingDeviationAfterGame(prev.ratingDeviation)
+          : prev.ratingDeviation;
       const eloHistory = [...prev.eloHistory, nextElo].slice(-20);
       const accuracyHistory =
         record.accuracy > 0
@@ -247,6 +254,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return {
         ...prev,
         elo: nextElo,
+        ratingDeviation: nextRd,
         eloHistory,
         accuracyHistory,
         gamesPlayed: prev.gamesPlayed + 1,
