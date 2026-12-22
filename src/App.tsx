@@ -1,4 +1,5 @@
 import React from 'react';
+import { GoogleSignInModal } from './components/GoogleSignInModal';
 import { NavigationShell } from './components/NavigationShell';
 import { AppProvider, useApp } from './state/AppContext';
 import { ArenaSurface } from './surfaces/ArenaSurface';
@@ -31,6 +32,7 @@ const AppShellRouter: React.FC = () => {
     return (
       <>
         <OnboardingSurface />
+        <GoogleSignInModal />
         <ToastStack />
       </>
     );
@@ -44,6 +46,7 @@ const AppShellRouter: React.FC = () => {
         {route === 'arena' && <ArenaSurface />}
         {route === 'profile' && <ProfileSurface />}
       </NavigationShell>
+      <GoogleSignInModal />
       <ToastStack />
     </>
   );

@@ -1,10 +1,10 @@
 /**
- * Secret declarations set via `wrangler secret put` in production or `.dev.vars` locally.
- * Kept separate from Wrangler-generated `worker-configuration.d.ts` so `npm run cf:types` never overwrites them.
+ * Optional Worker secrets / variables (set via `wrangler secret put` or Cloudflare Dashboard).
+ * Notice: NO `GOOGLE_CLIENT_SECRET` is required — Google GIS ID tokens are verified server-side
+ * against Google's public JWKS using only the public `GOOGLE_CLIENT_ID`.
  */
 interface Env {
   GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   IDENTITY_PEPPER?: string;
 }

@@ -8,8 +8,13 @@ import {
   sha256Base64Url,
   signToken,
   timingSafeEqualStrings,
+  toBase64Url,
   verifyToken,
 } from '../../../worker/crypto';
+import {
+  verifyGoogleIdTokenWithJwks,
+  type GoogleJwk,
+} from '../../../worker/jwks';
 import {
   getIsoWeekKey,
   isValidDisplayNameInput,
@@ -205,5 +210,89 @@ describe('Legal & Open-Source Attributions', () => {
 
     const stockfish = OPEN_SOURCE_LICENSES.find((l) => l.name.includes('Stockfish'));
     expect(stockfish?.license).toContain('GPLv3');
+  });
+});
+
+describe('Google GIS RS256 JWKS ID-Token Verification', () => {
+  it('cryptographically verifies valid RS256 ID tokens and rejects tampered, wrong-aud, or expired tokens', async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify'],
+    );
+    const exportedPub = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as GoogleJwk;
+    const jwks = { keys: [{ ...exportedPub, kid: 'test-kid-1', alg: 'RS256', use: 'sig' }] };
+
+    const enc = new TextEncoder();
+    const signJwt = async (payload: Record<string, unknown>, kid = 'test-kid-1') => {
+      const h = toBase64Url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })));
+      const p = toBase64Url(enc.encode(JSON.stringify(payload)));
+      const sigBuf = await crypto.subtle.sign(
+        'RSASSA-PKCS1-v1_5',
+        keyPair.privateKey,
+        enc.encode(`${h}.${p}`),
+      );
+      return `${h}.${p}.${toBase64Url(new Uint8Array(sigBuf))}`;
+    };
+
+    const nowSec = 1_800_000_000;
+    const clientId = '123456-abc.apps.googleusercontent.com';
+
+    // Valid token (even if Google includes email/name, verifier strips them and returns only sub/aud/iss/exp)
+    const validJwt = await signJwt({
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      sub: 'google-user-99999',
+      email: 'should-be-discarded@example.com',
+      name: 'Should Be Discarded',
+      exp: nowSec + 3600,
+    });
+    const verified = await verifyGoogleIdTokenWithJwks(validJwt, clientId, jwks, nowSec);
+    expect(verified).toEqual({
+      sub: 'google-user-99999',
+      aud: clientId,
+      iss: 'https://accounts.google.com',
+      exp: nowSec + 3600,
+    });
+    expect('email' in (verified ?? {})).toBe(false);
+
+    // Tampered payload rejected
+    const [h, , s] = validJwt.split('.');
+    const forgedPayload = toBase64Url(
+      enc.encode(
+        JSON.stringify({
+          iss: 'https://accounts.google.com',
+          aud: clientId,
+          sub: 'attacker-sub',
+          exp: nowSec + 3600,
+        }),
+      ),
+    );
+    expect(
+      await verifyGoogleIdTokenWithJwks(`${h}.${forgedPayload}.${s}`, clientId, jwks, nowSec),
+    ).toBeNull();
+
+    // Wrong audience rejected
+    const wrongAud = await signJwt({
+      iss: 'https://accounts.google.com',
+      aud: 'other-client.apps.googleusercontent.com',
+      sub: 'google-user-99999',
+      exp: nowSec + 3600,
+    });
+    expect(await verifyGoogleIdTokenWithJwks(wrongAud, clientId, jwks, nowSec)).toBeNull();
+
+    // Expired token rejected
+    const expired = await signJwt({
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      sub: 'google-user-99999',
+      exp: nowSec - 120,
+    });
+    expect(await verifyGoogleIdTokenWithJwks(expired, clientId, jwks, nowSec)).toBeNull();
   });
 });

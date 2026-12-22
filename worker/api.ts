@@ -5,11 +5,10 @@
 import { generateRoomCode } from './crypto';
 import {
   clearSessionCookieHeader,
-  handleGoogleOAuthCallback,
   isGoogleAuthConfigured,
   readSessionPlayerId,
   resolveRequestOrigin,
-  startGoogleOAuth,
+  verifyGoogleCredentialRequest,
 } from './oauth';
 import {
   CHECKIN_MIN_INTERVAL_MS,
@@ -126,12 +125,14 @@ export async function handleApiRequest(
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
-  // 1. Public capability discovery
+  // 1. Public capability discovery (GOOGLE_CLIENT_ID is intentionally public for browser GIS)
   if (path === '/api/config' && method === 'GET') {
+    const googleAuthEnabled = isGoogleAuthConfigured(env);
     return Response.json(
       {
         cloudEnabled: true,
-        googleAuthEnabled: isGoogleAuthConfigured(env),
+        googleAuthEnabled,
+        googleClientId: googleAuthEnabled ? env.GOOGLE_CLIENT_ID ?? null : null,
         multiplayerEnabled: true,
         privacyUrl: '/privacy',
         termsUrl: '/terms',
@@ -140,13 +141,34 @@ export async function handleApiRequest(
     );
   }
 
-  // 2. Optional Google OAuth routes
-  if (path === '/api/auth/google/start' && method === 'GET') {
-    return startGoogleOAuth(request, env);
+  // 2. Optional Google GIS ID-token verification (no GOOGLE_CLIENT_SECRET required)
+  if (path === '/api/auth/google/verify' && method === 'POST') {
+    const outcome = await verifyGoogleCredentialRequest(request, env);
+    if (!outcome.ok || !outcome.playerId || !outcome.cookieHeader) {
+      return noStoreJson(
+        { ok: false, error: outcome.error ?? 'Authentication failed' },
+        outcome.httpStatus,
+      );
+    }
+
+    const row = await env.DB.prepare('SELECT * FROM players WHERE id = ? LIMIT 1')
+      .bind(outcome.playerId)
+      .first<PlayerRow>();
+    if (!row) {
+      return noStoreJson({ ok: false, error: 'Player record not found' }, 500);
+    }
+
+    return noStoreJson(
+      {
+        ok: true,
+        status: outcome.status,
+        player: await toPlayerDto(env.DB, row),
+      },
+      200,
+      { 'Set-Cookie': outcome.cookieHeader },
+    );
   }
-  if (path === '/api/auth/google/callback' && method === 'GET') {
-    return handleGoogleOAuthCallback(request, env);
-  }
+
   if (path === '/api/auth/logout' && method === 'POST') {
     return noStoreJson(
       { ok: true },

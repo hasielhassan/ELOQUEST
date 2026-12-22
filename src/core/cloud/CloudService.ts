@@ -6,6 +6,7 @@
 export interface CloudConfig {
   cloudEnabled: boolean;
   googleAuthEnabled: boolean;
+  googleClientId: string | null;
   multiplayerEnabled: boolean;
   privacyUrl: string;
   termsUrl: string;
@@ -133,12 +134,33 @@ export const cloudService = {
     return res.ok && res.data ? res.data : null;
   },
 
-  buildGoogleSignInUrl(localName: string, returnTo: 'profile' | 'arena' = 'profile'): string {
-    const params = new URLSearchParams({
-      localName: localName.trim() || 'Player',
-      returnTo,
+  async verifyGoogleCredential(
+    credential: string,
+    localName: string,
+  ): Promise<{
+    ok: boolean;
+    status?: 'welcome' | 'registered' | 'name-taken';
+    player?: CloudPlayerProfile;
+    error?: string;
+  }> {
+    const res = await fetchJsonSafe<{
+      ok?: boolean;
+      status?: 'welcome' | 'registered' | 'name-taken';
+      player?: CloudPlayerProfile;
+      error?: string;
+    }>('/api/auth/google/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        credential,
+        localName: localName.trim() || 'Player',
+      }),
     });
-    return `/api/auth/google/start?${params.toString()}`;
+    return {
+      ok: res.ok && Boolean(res.data?.ok && res.data?.player),
+      status: res.data?.status,
+      player: res.data?.player,
+      error: res.data?.error,
+    };
   },
 
   async getMe(): Promise<{ authenticated: boolean; player: CloudPlayerProfile | null } | null> {

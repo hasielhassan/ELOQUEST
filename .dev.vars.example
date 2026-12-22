@@ -1,13 +1,14 @@
 # Copy to .dev.vars for local `npm run dev:worker` development (never commit .dev.vars!)
-# In production, set these with: npx wrangler secret put <NAME>
+# In production, set these via `npx wrangler secret put <NAME>` (or Cloudflare Dashboard).
 
-# Google OAuth 2.0 Web Application credentials (from Google Cloud Console)
-# Authorized redirect URI (local):      http://localhost:8787/api/auth/google/callback
-# Authorized redirect URI (production): https://eloquest.hasielhassan.com/api/auth/google/callback
+# Public Google OAuth 2.0 Web Client ID (NO GOOGLE_CLIENT_SECRET needed!)
+# Authorized JavaScript origins in Google Cloud Console:
+#   https://eloquest.hasielhassan.com
+#   http://localhost:5173
+#   http://localhost:8787
 GOOGLE_CLIENT_ID=""
-GOOGLE_CLIENT_SECRET=""
 
-# 32+ byte random secrets (generate with: openssl rand -hex 32)
+# 32+ byte random server secrets (generate with: openssl rand -hex 32)
 SESSION_SECRET="dev-only-session-secret-replace-with-32-byte-random-hex"
 IDENTITY_PEPPER="dev-only-identity-pepper-replace-with-32-byte-random-hex"
 

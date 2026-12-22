@@ -18,7 +18,7 @@ A 100% client-side, offline-first Progressive Web App for chess mastery — powe
   - **Puzzle Rush (3 min)** speed sprint + **Pass & Play vs Friend** mode.
 - **100% Offline-First PWA with Optional Cloud Stack**:
   - Works fully offline with zero account required (`localStorage`, JSON backup export/import, self-hosted `@fontsource` fonts, Workbox precaching including Stockfish 19 WASM).
-  - **Optional Google Sign-In (Zero-PII)**: Requests only minimal `openid` scope — never stores emails or real names (only keyed `HMAC-SHA256` subject hash, chosen display name, and a unique `#XXXX` badge to differentiate duplicate names), with 1-click cloud account deletion and weekly 18-month retention cleanup.
+  - **Optional Google Sign-In (Zero-PII, No Client Secret)**: Lazy-loads Google Identity Services only when clicked, cryptographically verifies the RS256 ID token against Google's public JWKS on the Cloudflare Worker, discards email/name/avatar in memory, and stores only keyed `HMAC-SHA256` subject hash, chosen display name, and a unique `#XXXX` badge — with 1-click cloud account deletion and weekly 18-month retention cleanup.
   - **Hybrid Leaderboards (Cloudflare D1)**: Live Global Weekly League (with anti-spoof validated check-ins + seamless local offline fallback) and Server-Verified Online PvP Elo rankings.
   - **Real-Time Invite Multiplayer (Cloudflare Durable Objects)**: Instant 6-character room codes & shareable invite links (`#/arena?room=XXXXXX`) over WebSocket Hibernation with server-authoritative `chess.js` move validation, Fischer clocks, IP privacy, draw/resign/rematch, and post-game Stockfish 19 review.
   - **Built-in Legal & Attribution Hub**: Bilingual EN/ES Privacy Policy (`/privacy`), Terms of Service (`/terms`), and Open-Source Licenses (including Stockfish 19 GPLv3).
@@ -29,7 +29,7 @@ A 100% client-side, offline-first Progressive Web App for chess mastery — powe
 ├── worker/                # Cloudflare Worker + SQLite Durable Objects + D1 API
 │   ├── index.ts           # Entrypoint (/api/*, /privacy, /terms, Assets, Weekly Cron)
 │   ├── api.ts             # Config, profiles, validated check-ins, leaderboards, rooms
-│   ├── oauth.ts           # Optional Google OAuth 2.0 + PKCE (minimal `openid` scope)
+│   ├── oauth.ts           # Optional Google GIS RS256 JWKS ID-token verifier (client ID only)
 │   ├── match-room.ts      # MatchRoom Durable Object (WebSocket Hibernation + chess.js)
 │   ├── crypto.ts          # Web Crypto HMAC, constant-time compare, HttpOnly cookies
 │   ├── validation.ts      # Display name sanitization & anti-spoofing check-in bounds

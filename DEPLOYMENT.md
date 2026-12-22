@@ -24,25 +24,21 @@ Copy the returned `database_id` into [`wrangler.jsonc`](./wrangler.jsonc) under 
 npm run db:migrate:remote
 ```
 
-### 2. Configure Google OAuth 2.0 (Optional Sign-In)
+### 2. Configure Google Sign-In (Optional — Only Public `GOOGLE_CLIENT_ID` Needed)
 1. Go to **Google Cloud Console → APIs & Services → Credentials → Create Credentials → OAuth client ID (Web application)**.
-2. Add **Authorized JavaScript origins**:
+2. Add **Authorized JavaScript origins** (no redirect URIs or `GOOGLE_CLIENT_SECRET` required!):
    - `https://eloquest.hasielhassan.com`
+   - `http://localhost:5173` (optional for local dev)
    - `http://localhost:8787` (optional for local dev)
-3. Add **Authorized redirect URIs**:
-   - `https://eloquest.hasielhassan.com/api/auth/google/callback`
-   - `http://localhost:8787/api/auth/google/callback` (optional for local dev)
-4. On the **OAuth consent screen**, set:
+3. On the **OAuth consent screen**, set:
    - **Application home page**: `https://eloquest.hasielhassan.com`
    - **Privacy policy link**: `https://eloquest.hasielhassan.com/privacy`
    - **Terms of service link**: `https://eloquest.hasielhassan.com/terms`
-   - **Scopes**: Only `openid` (no sensitive scopes required!).
 
-### 3. Set Cloudflare Worker Secrets
-Generate two 32-byte random secrets (`openssl rand -hex 32`) and upload all 4 secrets via Wrangler (never commit secrets to git):
+### 3. Set Cloudflare Worker Variables & Secrets
+Generate two 32-byte random secrets (`openssl rand -hex 32`) for session signing and one-way identity hashing, plus your public `GOOGLE_CLIENT_ID`:
 ```bash
 npx wrangler secret put GOOGLE_CLIENT_ID
-npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put SESSION_SECRET
 npx wrangler secret put IDENTITY_PEPPER
 ```

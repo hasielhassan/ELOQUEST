@@ -43,8 +43,8 @@ export function getPrivacyPolicy(
         {
           heading: '2. Cuenta en la Nube Opcional (Inicio de Sesión con Google)',
           paragraphs: [
-            'Si decides vincular opcionalmente tu perfil con Google OAuth para guardar tu identidad, unirte al ranking global o jugar partidas PvP clasificatorias, solicitamos únicamente el alcance mínimo OpenID (openid).',
-            'Descartamos inmediatamente cualquier correo electrónico, nombre real o foto de perfil en memoria. En nuestra base de datos (Cloudflare D1) almacenamos exclusivamente:',
+            'Si decides vincular opcionalmente tu perfil con Google para reservar tu identidad, unirte al ranking global o jugar partidas PvP clasificatorias, cargamos el botón oficial de Google Identity Services bajo demanda únicamente cuando haces clic en Iniciar sesión (los usuarios locales/offline nunca contactan a Google).',
+            'Nuestro servidor (Cloudflare Worker) verifica criptográficamente la firma RS256 del token de Google con las claves públicas de Google y descarta inmediatamente en memoria cualquier correo electrónico, nombre real o foto de perfil. En nuestra base de datos (Cloudflare D1) almacenamos exclusivamente:',
           ],
           bullets: [
             'Un identificador interno aleatorio (UUID) y un hash criptográfico unidireccional (HMAC-SHA256 con clave secreta) de tu identificador de Google.',
@@ -93,8 +93,8 @@ export function getPrivacyPolicy(
       {
         heading: '2. Optional Cloud Account (Google Sign-In)',
         paragraphs: [
-          'If you optionally choose to sign in with Google to reserve your player identity, check in to the global leaderboard, or play rated online PvP matches, we request only the minimal OpenID scope (openid).',
-          'We never store your email address, real name, password, or profile photo. In our database (Cloudflare D1), we store strictly:',
+          'If you optionally choose to sign in with Google to reserve your player identity, check in to the global leaderboard, or play rated online PvP matches, Google Identity Services is loaded on demand only when you click Sign In (local/offline players never contact Google).',
+          'Our Cloudflare Worker cryptographically verifies Google’s RS256 ID token against Google’s public JWKS keys and immediately discards any email address, real name, or avatar photo in memory. In our database (Cloudflare D1), we store strictly:',
         ],
         bullets: [
           'A random internal UUID and a one-way keyed cryptographic hash (HMAC-SHA256) of your Google subject identifier.',

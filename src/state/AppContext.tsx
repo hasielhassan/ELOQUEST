@@ -75,6 +75,7 @@ interface AppContextValue {
   cloudSyncing: boolean;
   cloudSyncNote: string | null;
   nameConflictSuggested: boolean;
+  googleSignInModalOpen: boolean;
   dismissNameConflict: () => void;
   setInstallGuideOpen: (open: boolean) => void;
   clearArenaIntent: () => void;
@@ -101,6 +102,8 @@ interface AppContextValue {
   importBackup: (raw: string) => boolean;
   triggerPwaInstall: () => Promise<void>;
   startGoogleSignIn: (returnTo?: 'profile' | 'arena') => void;
+  closeGoogleSignIn: () => void;
+  completeGoogleSignIn: (credential: string) => Promise<{ ok: boolean; error?: string }>;
   refreshCloudSession: () => Promise<CloudPlayerProfile | null>;
   updateCloudDisplayName: (displayName: string) => Promise<{ ok: boolean; error?: string }>;
   syncCloudCheckin: (silent?: boolean) => Promise<boolean>;
@@ -153,6 +156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
   const [cloudSyncNote, setCloudSyncNote] = useState<string | null>(null);
   const [nameConflictSuggested, setNameConflictSuggested] = useState<boolean>(false);
+  const [googleSignInModalOpen, setGoogleSignInModalOpen] = useState<boolean>(false);
   const userRef = useRef<UserState>(user);
   userRef.current = user;
 
@@ -570,11 +574,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [pwa.canInstallNative, pushToast, user.locale]);
 
   const startGoogleSignIn = useCallback(
-    (returnTo: 'profile' | 'arena' = 'profile') => {
-      const url = cloudService.buildGoogleSignInUrl(userRef.current.name, returnTo);
-      window.location.assign(url);
+    (_returnTo: 'profile' | 'arena' = 'profile') => {
+      setGoogleSignInModalOpen(true);
     },
     [],
+  );
+
+  const closeGoogleSignIn = useCallback(() => {
+    setGoogleSignInModalOpen(false);
+  }, []);
+
+  const completeGoogleSignIn = useCallback(
+    async (credential: string): Promise<{ ok: boolean; error?: string }> => {
+      const res = await cloudService.verifyGoogleCredential(
+        credential,
+        userRef.current.name,
+      );
+      if (!res.ok || !res.player) {
+        return {
+          ok: false,
+          error:
+            res.error ??
+            (userRef.current.locale === 'es'
+              ? 'No se pudo verificar el inicio de sesión con Google.'
+              : 'Could not verify Google Sign-In.'),
+        };
+      }
+
+      const profile = res.player;
+      const es = userRef.current.locale === 'es';
+      setCloudUser(profile);
+      setUser((prev) => ({
+        ...prev,
+        onboarded: true,
+        name: profile.displayName,
+      }));
+
+      if (res.status === 'name-taken' || profile.duplicateNameCount > 1) {
+        setNameConflictSuggested(true);
+        pushToast(
+          es
+            ? `Cuenta creada (${profile.displayName}#${profile.tag}) · Hay otro jugador con ese apodo`
+            : `Registered as ${profile.displayName}#${profile.tag} · Another player shares this name`,
+          'info',
+        );
+      } else if (res.status === 'registered') {
+        pushToast(
+          es
+            ? `Identidad en la nube creada: ${profile.displayName}#${profile.tag}`
+            : `Cloud identity reserved: ${profile.displayName}#${profile.tag}`,
+          'level',
+        );
+      } else {
+        pushToast(
+          es
+            ? `Bienvenido de nuevo, ${profile.displayName}#${profile.tag}`
+            : `Welcome back, ${profile.displayName}#${profile.tag}`,
+          'xp',
+        );
+      }
+
+      void syncCloudCheckin(true);
+      return { ok: true };
+    },
+    [pushToast, syncCloudCheckin],
   );
 
   const updateCloudDisplayName = useCallback(
@@ -675,6 +738,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       cloudSyncing,
       cloudSyncNote,
       nameConflictSuggested,
+      googleSignInModalOpen,
       dismissNameConflict,
       setInstallGuideOpen,
       clearArenaIntent: () => setArenaIntent(null),
@@ -701,6 +765,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       importBackup,
       triggerPwaInstall,
       startGoogleSignIn,
+      closeGoogleSignIn,
+      completeGoogleSignIn,
       refreshCloudSession,
       updateCloudDisplayName,
       syncCloudCheckin,
@@ -722,6 +788,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       cloudSyncing,
       cloudSyncNote,
       nameConflictSuggested,
+      googleSignInModalOpen,
       dismissNameConflict,
       navigate,
       openArenaWithIntent,
@@ -745,6 +812,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       importBackup,
       triggerPwaInstall,
       startGoogleSignIn,
+      closeGoogleSignIn,
+      completeGoogleSignIn,
       refreshCloudSession,
       updateCloudDisplayName,
       syncCloudCheckin,
