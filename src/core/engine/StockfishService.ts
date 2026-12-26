@@ -65,21 +65,43 @@ class StockfishClient {
 
     this.setStatus('loading');
 
-    this.initPromise = new Promise<void>((resolve, reject) => {
+    const bootPromise = new Promise<void>((resolve, reject) => {
+      let worker: Worker | null = null;
+      let bootTimeout: ReturnType<typeof setTimeout> | null = null;
+
+      const failBoot = (err: Error) => {
+        if (bootTimeout) {
+          clearTimeout(bootTimeout);
+          bootTimeout = null;
+        }
+        if (worker) {
+          try {
+            worker.terminate();
+          } catch {
+            // Ignore termination error
+          }
+          if (this.worker === worker) {
+            this.worker = null;
+          }
+        }
+        this.initPromise = null;
+        this.setStatus('error');
+        reject(err);
+      };
+
       try {
         if (typeof Worker === 'undefined') {
           throw new Error('Web Workers are not supported in this browser.');
         }
 
         const workerUrl = assetUrl('engine/stockfish-19-lite-single.js');
-        const worker = new Worker(workerUrl);
+        worker = new Worker(workerUrl);
         this.worker = worker;
 
         let uciReady = false;
-        const bootTimeout = setTimeout(() => {
+        bootTimeout = setTimeout(() => {
           if (!uciReady) {
-            this.setStatus('error');
-            reject(new Error('Stockfish initialization timed out'));
+            failBoot(new Error('Stockfish initialization timed out'));
           }
         }, 15000);
 
@@ -89,11 +111,14 @@ class StockfishClient {
           this.handleEngineLine(line);
 
           if (line.trim() === 'uciok' && !uciReady) {
-            worker.postMessage('isready');
+            worker?.postMessage('isready');
           } else if (line.trim() === 'readyok') {
             if (!uciReady) {
               uciReady = true;
-              clearTimeout(bootTimeout);
+              if (bootTimeout) {
+                clearTimeout(bootTimeout);
+                bootTimeout = null;
+              }
               this.setStatus('ready');
               resolve();
             }
@@ -106,21 +131,29 @@ class StockfishClient {
         };
 
         worker.onerror = (err) => {
-          clearTimeout(bootTimeout);
-          this.setStatus('error');
+          const message = err.message || 'Stockfish worker error';
           if (!uciReady) {
-            reject(new Error(err.message || 'Stockfish worker error'));
+            failBoot(new Error(message));
+            return;
+          }
+          this.initPromise = null;
+          this.setStatus('error');
+          if (this.activeRequest) {
+            const req = this.activeRequest;
+            this.activeRequest = null;
+            clearTimeout(req.timeoutId);
+            req.reject(new Error(message));
           }
         };
 
         worker.postMessage('uci');
       } catch (err) {
-        this.setStatus('error');
-        reject(err instanceof Error ? err : new Error(String(err)));
+        failBoot(err instanceof Error ? err : new Error(String(err)));
       }
     });
 
-    return this.initPromise;
+    this.initPromise = bootPromise;
+    return bootPromise;
   }
 
   private handleEngineLine(rawLine: string): void {

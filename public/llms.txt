@@ -1,0 +1,57 @@
+# ELOQUEST
+
+> Offline-first interactive chess academy, Stockfish 19 WebAssembly coach, and real-time multiplayer arena (PWA, bilingual English & Spanish, GPLv3).
+
+## Overview
+
+ELOQUEST is a Progressive Web App built for practical chess mastery with zero account required to start. Core gameplay, tactical training, spaced repetition, and engine evaluation execute 100% locally in the browser using **Stockfish 19 WASM** inside a dedicated Web Worker and **chess.js** for FIDE rules validation, with self-hosted fonts and Workbox offline precaching. An optional Cloudflare Workers cloud stack adds live invite-only PvP rooms and validated global weekly leaderboards under a strict zero-PII identity model.
+
+## Stockfish 19 WASM Offline-First Architecture
+
+- **In-Browser Engine**: Stockfish 19 (lite-single WebAssembly) runs locally inside a browser Web Worker — works completely offline once cached.
+- **Calibrated AI Opponents**: Scalable bots from **700 ELO (Beginner)** to **2400 ELO (Grandmaster)** via UCI `Skill Level` and `UCI_Elo`.
+- **Live Evaluation & Coach Nova**: Real-time centipawn and mate-in-N (`M#`) evaluation bar using a win-probability curve, plus genuine move quality classification (`!!`, `!`, `✓`, `?!`, `?`, `??`) with contextual explanations.
+- **Stockfish Analysis Lab**: MultiPV Top-3 engine lines converted to Standard Algebraic Notation (SAN), FEN/PGN import and export, and saved game review.
+- **Interactive Board**: Drag-and-drop and click-to-move, pawn promotion picker (`Q/R/B/N`), board flip, captured pieces and material balance, Fischer increment clocks, SVG coach arrows, and 4 board themes (`Forest`, `Walnut`, `Slate`, `Obsidian`).
+
+## Adaptive Placement & Training Curriculum
+
+- **Adaptive CAT Placement**: Glicko-2 Computerized Adaptive Testing diagnostic (12–15 puzzles) that estimates player Elo and generates a personalized training plan.
+- **SM-2 Spaced Repetition**: Long-term tactical retention scheduler across 16 FIDE-verified drills (White & Black perspectives) plus a 3-minute **Puzzle Rush** speed sprint.
+- **6 Mastery Roadmap Modules**:
+  1. **Instant Mate Vision** — Back-rank mates, batteries, and Black perspective.
+  2. **Tactical Weapons: Forks** — Double attacks with Queen and Knight leaps.
+  3. **Sharp Opening Traps** — Fried Liver Attack, Legal's Mate, and diagonal pins.
+  4. **X-Rays & Discovered Strikes** — Winning decisive material with tempo.
+  5. **Grandmaster Sacrifices** — Arabian Mate, Morphy's Opera, and Smothered Mate.
+  6. **Winning Endgame Technique** — Pawn breakthroughs and King opposition mastery.
+- **4 Training Methodologies**:
+  1. **Explosive Tactician** — Direct king attacks, sacrifices, and sharp calculation.
+  2. **Opening Trap Hunter** — SM-2 spaced-repetition drills for sharp gambits and lines.
+  3. **Positional Architect** — Central control, outposts, pawn structure, and endgame conversion.
+  4. **Lightning Vision** — Woodpecker-style high-speed tactical pattern recognition.
+
+## Online Multiplayer & Leaderboards (Optional Cloud)
+
+- **Real-Time PvP Rooms**: Powered by Cloudflare Durable Objects with WebSocket Hibernation, instant 6-character invite room codes, server-authoritative `chess.js` move validation, Fischer clocks, draw/resign/rematch controls, and post-game Stockfish 19 review.
+- **Hybrid Leaderboards**: Cloudflare D1 Global Weekly League (anti-spoof validated check-ins with seamless offline fallback) and server-verified Online PvP Elo rankings.
+
+## Privacy & Zero-PII Model
+
+- **Offline by Default**: Progress, training history, and ratings live in browser `localStorage` with hardened JSON backup export/import — no sign-up required.
+- **Zero-PII Optional Google Sign-In**: Google Identity Services loads only when explicitly clicked. The Cloudflare Worker verifies the RS256 ID token against Google's public JWKS, immediately discards email, full name, and avatar in memory, and stores only a keyed `HMAC-SHA256` subject hash, a user-chosen display name, and a `#XXXX` discriminator badge.
+- **User Control**: 1-click cloud account deletion and automated weekly 18-month inactivity retention cleanup.
+
+## Public URLs
+
+- [Home (English)](https://eloquest.hasielhassan.com/): Main offline-first chess academy landing & dashboard.
+- [Inicio (Español)](https://eloquest.hasielhassan.com/es/): Spanish-language academy & dashboard.
+- [Academy & Drills](https://eloquest.hasielhassan.com/learn): 6 mastery roadmap modules, 4 training methodologies, and SM-2 spaced repetition drills.
+- [Arena & Analysis Lab](https://eloquest.hasielhassan.com/arena): Stockfish 19 AI matches, live PvP rooms, Pass & Play, Puzzle Rush, and MultiPV analysis.
+- [Privacy Policy](https://eloquest.hasielhassan.com/privacy): Server-rendered zero-PII privacy policy (Spanish: https://eloquest.hasielhassan.com/es/privacy).
+- [Terms of Service](https://eloquest.hasielhassan.com/terms): Server-rendered terms and open-source notices (Spanish: https://eloquest.hasielhassan.com/es/terms).
+
+## Source & License
+
+- **Repository**: https://github.com/hasielhassan/ELOQUEST
+- **License**: GNU General Public License v3.0 (GPLv3), compatible with bundled Stockfish 19 WASM.

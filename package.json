@@ -2,6 +2,19 @@
   "name": "eloquest",
   "private": true,
   "version": "1.0.0",
+  "description": "Offline-first chess academy and arena powered by Stockfish 19 WebAssembly, spaced repetition, and Cloudflare Workers.",
+  "license": "GPL-3.0-only",
+  "homepage": "https://eloquest.hasielhassan.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hasielhassan/ELOQUEST.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hasielhassan/ELOQUEST/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

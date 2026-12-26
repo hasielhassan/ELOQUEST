@@ -1,0 +1,44 @@
+name: Feature request
+description: Propose a new chess training feature, UX improvement, or edge capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your idea for improving ELOQUEST. Remember that core training features prioritize offline-first operation and zero personally identifiable information (PII) storage.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: Describe the training, usability, or gameplay need this feature solves.
+      placeholder: I want to review blunders from completed Puzzle Rush runs in the Analysis Lab.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Explain how you expect this feature to work for players.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: offline
+    attributes:
+      label: Offline compatibility
+      description: Should this feature work without an internet connection or cloud account?
+      options:
+        - Works completely offline
+        - Works offline with optional cloud sync
+        - Requires online multiplayer or cloud backend
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Share any workarounds or alternative designs you considered.

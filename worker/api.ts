@@ -656,7 +656,7 @@ export async function handleApiRequest(
     const origin = resolveRequestOrigin(request, env);
     return noStoreJson({
       ...createdRoom,
-      inviteUrl: `${origin}/#/arena?room=${createdRoom.roomCode}`,
+      inviteUrl: `${origin}/play/${createdRoom.roomCode}`,
     });
   }
 

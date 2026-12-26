@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ChevronFirst,
   ChevronLast,
@@ -9,7 +9,7 @@ import {
 import type { AnalyzedMoveRecord, Locale } from '../core/storage/types';
 import { t } from '../core/i18n/translations';
 
-interface MoveHistoryPanelProps {
+export interface MoveHistoryPanelProps {
   moves: AnalyzedMoveRecord[];
   activePly: number; // 0 = startpos, 1..moves.length = after ply N
   locale: Locale;
@@ -26,6 +26,23 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
   onCopyPgn,
   onCopyFen,
 }) => {
+  const es = locale === 'es';
+  const activePlyRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const btn = activePlyRef.current;
+    if (!btn || typeof btn.scrollIntoView !== 'function') return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    btn.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+      behavior: prefersReduced ? 'auto' : 'smooth',
+    });
+  }, [activePly, moves.length]);
+
   const pairs: Array<{
     moveNumber: number;
     white?: AnalyzedMoveRecord;
@@ -42,19 +59,18 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
 
   return (
     <div className="eq-card" style={{ padding: 16 }}>
-      <div className="eq-row-between" style={{ marginBottom: 10 }}>
+      <div className="eq-row-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
         <span className="eq-display-kicker">
-          {locale === 'es' ? 'Notación SAN' : 'Move Notation (SAN)'}
+          {es ? 'Notación SAN' : 'Move Notation (SAN)'}
         </span>
-        <div className="eq-row" style={{ gap: 6 }}>
+        <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
           {onCopyFen && (
             <button
               type="button"
               className="eq-btn eq-btn--ghost eq-btn--sm"
               onClick={onCopyFen}
-              style={{ padding: '4px 8px' }}
             >
-              <Copy size={12} /> {t(locale, 'copyFen')}
+              <Copy size={13} aria-hidden="true" /> {t(locale, 'copyFen')}
             </button>
           )}
           {onCopyPgn && (
@@ -62,9 +78,8 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
               type="button"
               className="eq-btn eq-btn--ghost eq-btn--sm"
               onClick={onCopyPgn}
-              style={{ padding: '4px 8px' }}
             >
-              <Copy size={12} /> {t(locale, 'copyPgn')}
+              <Copy size={13} aria-hidden="true" /> {t(locale, 'copyPgn')}
             </button>
           )}
         </div>
@@ -75,7 +90,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
         className="eq-row"
         style={{
           justifyContent: 'center',
-          gap: 6,
+          gap: 8,
           marginBottom: 10,
           paddingBottom: 10,
           borderBottom: '1px solid var(--border-subtle)',
@@ -86,18 +101,18 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly <= 0}
           onClick={() => onSelectPly(0)}
-          aria-label="First move"
+          aria-label={es ? 'Primera jugada' : 'First move'}
         >
-          <ChevronFirst size={16} />
+          <ChevronFirst size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly <= 0}
           onClick={() => onSelectPly(Math.max(0, activePly - 1))}
-          aria-label="Previous move"
+          aria-label={es ? 'Jugada anterior' : 'Previous move'}
         >
-          <ChevronLeft size={16} />
+          <ChevronLeft size={16} aria-hidden="true" />
         </button>
         <span
           className="eq-mono"
@@ -107,6 +122,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
             minWidth: 56,
             textAlign: 'center',
           }}
+          aria-live="polite"
         >
           {activePly} / {moves.length}
         </span>
@@ -115,24 +131,24 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly >= moves.length}
           onClick={() => onSelectPly(Math.min(moves.length, activePly + 1))}
-          aria-label="Next move"
+          aria-label={es ? 'Siguiente jugada' : 'Next move'}
         >
-          <ChevronRight size={16} />
+          <ChevronRight size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly >= moves.length}
           onClick={() => onSelectPly(moves.length)}
-          aria-label="Last move"
+          aria-label={es ? 'Última jugada' : 'Last move'}
         >
-          <ChevronLast size={16} />
+          <ChevronLast size={16} aria-hidden="true" />
         </button>
       </div>
 
       <div
         style={{
-          maxHeight: 170,
+          maxHeight: 196,
           overflowY: 'auto',
           display: 'flex',
           flexDirection: 'column',
@@ -148,7 +164,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
               padding: '12px 0',
             }}
           >
-            {locale === 'es'
+            {es
               ? 'Juega tu primera jugada para ver el historial SAN.'
               : 'Play your first move to start recording SAN history.'}
           </p>
@@ -161,12 +177,12 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
                 gridTemplateColumns: '34px 1fr 1fr',
                 alignItems: 'center',
                 gap: 6,
-                fontSize: '0.82rem',
+                fontSize: '0.84rem',
               }}
             >
               <span
                 className="eq-mono"
-                style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}
+                style={{ color: 'var(--text-muted)', fontSize: '0.76rem' }}
               >
                 {pair.moveNumber}.
               </span>
@@ -174,36 +190,23 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
                 m ? (
                   <button
                     key={`${pair.moveNumber}-${idx}`}
+                    ref={activePly === m.ply ? activePlyRef : undefined}
                     type="button"
-                    className="eq-mono"
+                    className={`eq-mono eq-move-ply-btn ${
+                      activePly === m.ply ? 'eq-move-ply-btn--active' : ''
+                    }`}
+                    aria-current={activePly === m.ply ? 'step' : undefined}
                     onClick={() => onSelectPly(m.ply)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '5px 8px',
-                      borderRadius: 8,
-                      fontWeight: 600,
-                      textAlign: 'left',
-                      background:
-                        activePly === m.ply
-                          ? 'var(--eq-forest-700)'
-                          : 'var(--bg-surface-subtle)',
-                      color:
-                        activePly === m.ply
-                          ? '#ffffff'
-                          : 'var(--text-primary)',
-                    }}
                   >
                     <span>{m.san}</span>
                     {m.classification && (
                       <span
                         style={{
-                          fontSize: '0.7rem',
-                          fontWeight: 800,
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
                           color:
                             activePly === m.ply
-                              ? '#ffffff'
+                              ? 'var(--text-on-hero)'
                               : m.classification.color,
                         }}
                       >

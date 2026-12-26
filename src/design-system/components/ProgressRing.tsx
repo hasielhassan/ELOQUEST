@@ -7,6 +7,7 @@ interface ProgressRingProps {
   strokeWidth?: number;
   label?: string;
   accentColor?: string;
+  onDark?: boolean;
 }
 
 /**
@@ -18,6 +19,7 @@ export const ProgressRing: React.FC<ProgressRingProps> = ({
   strokeWidth = 11,
   label,
   accentColor = 'var(--eq-gold-500)',
+  onDark = false,
 }) => {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const radius = (size - strokeWidth) / 2;
@@ -35,15 +37,20 @@ export const ProgressRing: React.FC<ProgressRingProps> = ({
         justifyContent: 'center',
       }}
       role="img"
-      aria-label={`${clamped}% ${label || ''}`}
+      aria-label={`${clamped}%${label ? ` ${label}` : ''}`}
     >
-      <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
+      <svg
+        width={size}
+        height={size}
+        style={{ transform: 'rotate(-90deg)' }}
+        aria-hidden="true"
+      >
         <circle
           cx={size / 2}
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="var(--border-subtle)"
+          className={`eq-progress-ring-track ${onDark ? 'eq-progress-ring-track--on-dark' : ''}`}
           strokeWidth={strokeWidth}
         />
         <circle
@@ -69,22 +76,16 @@ export const ProgressRing: React.FC<ProgressRingProps> = ({
           gap: 2,
         }}
       >
-        <Award size={24} color="var(--eq-gold-500)" />
+        <Award size={24} color="var(--eq-gold-500)" aria-hidden="true" />
         <span
           className="eq-mono"
-          style={{ fontSize: '1.25rem', fontWeight: 800, lineHeight: 1.1 }}
+          style={{ fontSize: '1.25rem', fontWeight: 700, lineHeight: 1.1 }}
         >
           {clamped}%
         </span>
         {label && (
           <span
-            style={{
-              fontSize: '0.68rem',
-              fontWeight: 700,
-              textTransform: 'uppercase',
-              letterSpacing: '0.06em',
-              color: 'var(--text-muted)',
-            }}
+            className={`eq-progress-ring-label ${onDark ? 'eq-progress-ring-label--on-dark' : ''}`}
           >
             {label}
           </span>

@@ -10,10 +10,9 @@ import {
   Swords,
   Trophy,
 } from 'lucide-react';
-import { PwaInstallBanner } from '../components/PwaInstallBanner';
-import { t } from '../core/i18n/translations';
+import { t, tf } from '../core/i18n/translations';
 import { getDueCardIds } from '../core/training/SrsScheduler';
-import heroPiecesImg from '../assets/hero-pieces.jpg';
+import heroPiecesImg from '../assets/hero-pieces.webp';
 import { buildWeeklyLeaderboard } from '../data/league';
 import { METHODOLOGIES } from '../data/methodologies';
 import { PUZZLE_BANK } from '../data/puzzles';
@@ -42,23 +41,21 @@ export const HomeSurface: React.FC = () => {
     (user.dailyMissions.lessonDone ? 1 : 0) +
     (user.dailyMissions.aiGamePlayed ? 1 : 0);
 
+  const activeMatchPct = user.methodologyScores[activeMethod.id] ?? 80;
+
   return (
     <div className="eq-stack-lg eq-animate-in">
-      <PwaInstallBanner />
-
       {/* Editorial Welcome Header */}
       <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <div className="eq-row" style={{ gap: 10, alignItems: 'baseline' }}>
-            <h1 className="eq-display-hero">
-              {t(user.locale, 'welcome')} {user.name}
-            </h1>
-          </div>
+        <div style={{ minWidth: 0 }}>
+          <h1 className="eq-display-hero" style={{ textTransform: 'none' }}>
+            {t(user.locale, 'welcome')} {user.name} · {t(user.locale, 'brandSubtitle')}
+          </h1>
           <div className="eq-row" style={{ marginTop: 6, gap: 10, flexWrap: 'wrap' }}>
             <span className="eq-display-kicker">{t(user.locale, 'masterChess')}</span>
             <span className="eq-badge eq-badge--coral">
               {activeMethod.name[user.locale]} ·{' '}
-              {user.methodologyScores[activeMethod.id]}% Match
+              {tf(user.locale, 'onboardingMatchPercent', { pct: activeMatchPct })}
             </span>
           </div>
         </div>
@@ -68,7 +65,7 @@ export const HomeSurface: React.FC = () => {
           className="eq-btn eq-btn--primary"
           onClick={() => openLearnWithIntent({ nodeId: nextNode.id })}
         >
-          <Play size={15} />
+          <Play size={15} aria-hidden="true" />
           {t(user.locale, 'continuePath')}
         </button>
       </div>
@@ -92,6 +89,7 @@ export const HomeSurface: React.FC = () => {
                 flexDirection: 'column',
                 justifyContent: 'space-between',
                 gap: 18,
+                minWidth: 0,
               }}
             >
               <div className="eq-stack-sm">
@@ -103,15 +101,15 @@ export const HomeSurface: React.FC = () => {
                     alignSelf: 'flex-start',
                   }}
                 >
-                  <Sparkles size={12} />
-                  {es ? 'SIGUIENTE MÓDULO' : 'NEXT UP IN YOUR PATH'}
+                  <Sparkles size={12} aria-hidden="true" />
+                  {es ? 'Siguiente módulo' : 'Next up in your path'}
                 </span>
                 <h2 style={{ fontSize: '1.5rem', lineHeight: 1.15 }}>
                   {nextNode.title[user.locale]}
                 </h2>
                 <p style={{ fontSize: '0.86rem', color: 'var(--text-on-hero-muted)' }}>
                   {nextNode.subtitle[user.locale]} · {nextNode.puzzleIds.length}{' '}
-                  {es ? 'drills' : 'drills'} · +{nextNode.xp} XP
+                  {t(user.locale, 'drills').toLowerCase()} · +{nextNode.xp} XP
                 </p>
               </div>
 
@@ -122,14 +120,22 @@ export const HomeSurface: React.FC = () => {
                 onClick={() => openLearnWithIntent({ nodeId: nextNode.id })}
               >
                 <span>{es ? 'Entrenar módulo' : 'Start training'}</span>
-                <ArrowRight size={18} />
+                <ArrowRight size={18} aria-hidden="true" />
               </button>
             </div>
 
             <div style={{ position: 'relative', minHeight: 220 }}>
               <img
                 src={heroPiecesImg}
-                alt="Sculpted obsidian chess pieces"
+                width={1152}
+                height={864}
+                decoding="async"
+                fetchPriority="high"
+                alt={
+                  es
+                    ? 'Piezas de ajedrez esculpidas en obsidiana sobre el tablero'
+                    : 'Sculpted obsidian chess pieces on a tournament board'
+                }
                 style={{
                   width: '100%',
                   height: '100%',
@@ -145,16 +151,25 @@ export const HomeSurface: React.FC = () => {
           {/* Daily Missions Card */}
           <div className="eq-card eq-stack-sm">
             <div className="eq-row-between">
-              <h3 style={{ fontSize: '1.02rem' }}>{t(user.locale, 'dailyMissions')}</h3>
-              <div className="eq-row" style={{ gap: 3 }}>
+              <h2 style={{ fontSize: '1.05rem' }}>{t(user.locale, 'dailyMissions')}</h2>
+              <div
+                className="eq-row"
+                style={{ gap: 3 }}
+                aria-label={
+                  es
+                    ? `${missionsCompleted} de 3 misiones completadas`
+                    : `${missionsCompleted} of 3 daily tasks completed`
+                }
+              >
                 {[0, 1, 2].map((i) => (
                   <Star
                     key={i}
                     size={16}
+                    aria-hidden="true"
                     fill={i < missionsCompleted ? 'var(--accent-coral)' : 'none'}
                     color={
                       i < missionsCompleted
-                        ? 'var(--accent-coral)'
+                        ? 'var(--text-coral)'
                         : 'var(--text-muted)'
                     }
                   />
@@ -163,7 +178,7 @@ export const HomeSurface: React.FC = () => {
             </div>
 
             <MissionRow
-              label={es ? 'Resuelve 3 tácticas' : 'Solve 3 tactical drills'}
+              label={es ? 'Resuelve 3 ejercicios tácticos' : 'Solve 3 tactical drills'}
               current={Math.min(3, user.dailyMissions.puzzlesSolved)}
               target={3}
               reward="+50 XP"
@@ -175,7 +190,7 @@ export const HomeSurface: React.FC = () => {
               reward="+80 XP"
             />
             <MissionRow
-              label={es ? 'Juega vs Stockfish 19' : 'Play a Stockfish 19 game'}
+              label={es ? 'Juega una partida contra Stockfish 19' : 'Play a Stockfish 19 game'}
               current={user.dailyMissions.aiGamePlayed ? 1 : 0}
               target={1}
               reward="+100 XP"
@@ -183,21 +198,21 @@ export const HomeSurface: React.FC = () => {
           </div>
 
           {/* Two side-by-side action tiles */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
             <button
               type="button"
               id="home-quick-ai-btn"
               className="eq-card eq-card--interactive"
-              style={{ textAlign: 'left', padding: 16 }}
+              style={{ textAlign: 'left', padding: 16, minWidth: 0 }}
               onClick={() => openArenaWithIntent({ tab: 'setup' })}
             >
               <div className="eq-row-between" style={{ marginBottom: 14 }}>
-                <Swords size={20} color="var(--eq-forest-700)" />
+                <Swords size={20} color="var(--text-accent)" aria-hidden="true" />
                 <span
                   className="eq-icon-circle eq-icon-circle--sm eq-icon-circle--active"
                   style={{ width: 28, height: 28 }}
                 >
-                  <ArrowUpRight size={14} />
+                  <ArrowUpRight size={14} aria-hidden="true" />
                 </span>
               </div>
               <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
@@ -216,11 +231,12 @@ export const HomeSurface: React.FC = () => {
                 textAlign: 'left',
                 padding: 16,
                 background: 'var(--bg-surface-subtle)',
+                minWidth: 0,
               }}
               onClick={() => openArenaWithIntent({ tab: 'rush' })}
             >
               <div className="eq-row-between" style={{ marginBottom: 14 }}>
-                <Flame size={20} color="var(--accent-coral)" />
+                <Flame size={20} color="var(--text-coral)" aria-hidden="true" />
                 <span className="eq-badge eq-badge--gold eq-mono">
                   {user.puzzleRushBest}
                 </span>
@@ -229,7 +245,7 @@ export const HomeSurface: React.FC = () => {
                 {t(user.locale, 'puzzleRush')}
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                {es ? 'Sprint 3 min' : '3-min sprint'}
+                {es ? 'Ráfaga de 3 min' : '3-min sprint'}
               </div>
             </button>
           </div>
@@ -239,9 +255,15 @@ export const HomeSurface: React.FC = () => {
       {/* Bottom Split: Mastery Roadmap + League / SRS Sidebar */}
       <div className="eq-grid-12">
         <div className="eq-col-8 eq-stack">
-          <div className="eq-row-between">
+          <div className="eq-row-between" style={{ gap: 8 }}>
             <h2 style={{ fontSize: '1.25rem' }}>{t(user.locale, 'masteryRoadmap')}</h2>
-            <span className="eq-badge eq-badge--forest eq-mono">
+            <span
+              className="eq-badge eq-badge--forest eq-mono"
+              aria-label={tf(user.locale, 'homeModulesCompleted', {
+                done: user.completedNodes.length,
+                total: ROADMAP_NODES.length,
+              })}
+            >
               {user.completedNodes.length}/{ROADMAP_NODES.length}
             </span>
           </div>
@@ -261,11 +283,14 @@ export const HomeSurface: React.FC = () => {
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 16,
+                    flexWrap: 'wrap',
+                    gap: 12,
                     padding: '16px 18px',
+                    width: '100%',
+                    minWidth: 0,
                     textAlign: 'left',
                     borderColor: isNext
-                      ? 'var(--eq-forest-700)'
+                      ? 'var(--border-strong)'
                       : done
                         ? 'var(--eq-best)'
                         : 'var(--border-subtle)',
@@ -273,58 +298,75 @@ export const HomeSurface: React.FC = () => {
                 >
                   <div
                     style={{
-                      width: 46,
-                      height: 46,
+                      width: 44,
+                      height: 44,
                       borderRadius: 14,
                       background: done
                         ? 'var(--eq-best)'
                         : isNext
                           ? 'var(--accent-coral)'
                           : 'var(--bg-surface-subtle)',
-                      color: done || isNext ? '#ffffff' : 'var(--text-primary)',
+                      color: done
+                        ? '#ffffff'
+                        : isNext
+                          ? 'var(--text-on-coral)'
+                          : 'var(--text-primary)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      fontWeight: 800,
+                      fontWeight: 700,
                       fontFamily: 'var(--font-mono)',
                       flexShrink: 0,
                     }}
                   >
-                    {done ? <CheckCircle2 size={22} /> : `0${idx + 1}`}
+                    {done ? (
+                      <CheckCircle2 size={22} aria-hidden="true" />
+                    ) : (
+                      String(idx + 1).padStart(2, '0')
+                    )}
                   </div>
 
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ flex: '1 1 160px', minWidth: 0 }}>
                     <div className="eq-row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
                       <span className="eq-display-kicker">
                         {es ? `Módulo ${idx + 1}` : `Module ${idx + 1}`} · {node.estimatedMinutes}m
                       </span>
                       {isMatch && (
                         <span className="eq-badge eq-badge--coral" style={{ padding: '2px 8px' }}>
-                          {es ? 'Match' : 'Your style'}
+                          {es ? 'Tu estilo' : 'Your style'}
                         </span>
                       )}
                     </div>
-                    <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.98rem', overflowWrap: 'anywhere' }}>
                       {node.title[user.locale]}
                     </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    <div
+                      style={{
+                        fontSize: '0.8rem',
+                        color: 'var(--text-secondary)',
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
                       {node.subtitle[user.locale]}
                     </div>
                   </div>
 
-                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 800, color: 'var(--eq-gold-600)' }}>
+                  <div style={{ textAlign: 'right', flexShrink: 0, marginLeft: 'auto' }}>
+                    <div
+                      className="eq-mono"
+                      style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-gold)' }}
+                    >
                       +{node.xp} XP
                     </div>
                     <div
                       style={{
                         fontSize: '0.76rem',
                         fontWeight: 700,
-                        color: 'var(--eq-forest-700)',
+                        color: 'var(--text-accent)',
                         marginTop: 2,
                       }}
                     >
-                      {done ? (es ? 'Repasar' : 'Review') : (es ? 'Entrenar →' : 'Start →')}
+                      {done ? (es ? 'Repasar' : 'Review') : es ? 'Entrenar →' : 'Start →'}
                     </div>
                   </div>
                 </button>
@@ -345,17 +387,15 @@ export const HomeSurface: React.FC = () => {
             >
               <div className="eq-row-between" style={{ marginBottom: 8 }}>
                 <span className="eq-badge eq-badge--coral">SM-2 SRS</span>
-                <span className="eq-mono" style={{ fontWeight: 800, fontSize: '0.88rem' }}>
+                <span className="eq-mono" style={{ fontWeight: 700, fontSize: '0.88rem' }}>
                   {dueIds.length} {es ? 'pendientes' : 'due'}
                 </span>
               </div>
-              <h3 style={{ fontSize: '1rem', marginBottom: 4 }}>
-                {es ? 'Repetición Espaciada Lista' : 'Spaced Repetition Ready'}
-              </h3>
+              <h2 style={{ fontSize: '1.05rem', marginBottom: 4 }}>
+                {t(user.locale, 'learnSrsTab')}
+              </h2>
               <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 14 }}>
-                {es
-                  ? 'Refuerza los patrones que entrenaste para fijarlos en memoria a largo plazo.'
-                  : 'Lock in patterns you trained earlier right before forgetting sets in.'}
+                {tf(user.locale, 'homeReviewDue', { count: dueIds.length })}
               </p>
               <button
                 type="button"
@@ -371,8 +411,8 @@ export const HomeSurface: React.FC = () => {
           <div className="eq-card eq-stack-sm">
             <div className="eq-row-between">
               <div className="eq-row" style={{ gap: 8 }}>
-                <Trophy size={18} color="var(--eq-gold-600)" />
-                <h3 style={{ fontSize: '1rem' }}>{t(user.locale, 'weeklyLeague')}</h3>
+                <Trophy size={18} color="var(--text-gold)" aria-hidden="true" />
+                <h2 style={{ fontSize: '1.05rem' }}>{t(user.locale, 'weeklyLeague')}</h2>
               </div>
               <span className="eq-badge eq-badge--gold eq-mono">#{userRank}</span>
             </div>
@@ -393,9 +433,10 @@ export const HomeSurface: React.FC = () => {
                     color: entry.isUser
                       ? 'var(--text-highlight-row)'
                       : 'var(--text-primary)',
+                    gap: 8,
                   }}
                 >
-                  <div className="eq-row" style={{ gap: 8 }}>
+                  <div className="eq-row" style={{ gap: 8, minWidth: 0 }}>
                     <span
                       className="eq-mono"
                       style={{
@@ -403,21 +444,23 @@ export const HomeSurface: React.FC = () => {
                         height: 22,
                         borderRadius: '50%',
                         background: idx === 0 ? 'var(--eq-gold-500)' : 'var(--bg-surface)',
-                        color: idx === 0 ? '#1a2c24' : 'var(--text-secondary)',
+                        color: idx === 0 ? 'var(--text-on-gold)' : 'var(--text-secondary)',
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontSize: '0.72rem',
-                        fontWeight: 800,
+                        fontWeight: 700,
+                        flexShrink: 0,
                       }}
                     >
                       {idx + 1}
                     </span>
-                    <span>
-                      {entry.name} {entry.isUser ? (es ? '(Tú)' : '(You)') : ''}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {entry.name}
+                      {entry.isUser ? (es ? ' (Tú)' : ' (You)') : ''}
                     </span>
                   </div>
-                  <span className="eq-mono" style={{ fontWeight: 700 }}>
+                  <span className="eq-mono" style={{ fontWeight: 700, flexShrink: 0 }}>
                     {entry.xp} XP
                   </span>
                 </div>
@@ -430,7 +473,7 @@ export const HomeSurface: React.FC = () => {
               onClick={() => navigate('profile')}
             >
               {es ? 'Ver ranking completo y analítica' : 'View full podium & analytics'}
-              <ArrowRight size={14} />
+              <ArrowRight size={14} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -449,12 +492,12 @@ const MissionRow: React.FC<{
   const pct = Math.min(100, Math.round((current / target) * 100));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-      <div className="eq-row-between" style={{ fontSize: '0.82rem' }}>
+      <div className="eq-row-between" style={{ fontSize: '0.82rem', gap: 8 }}>
         <span
           style={{
             fontWeight: 600,
             textDecoration: done ? 'line-through' : 'none',
-            color: done ? 'var(--eq-best)' : 'var(--text-primary)',
+            color: done ? 'var(--text-accent)' : 'var(--text-primary)',
           }}
         >
           {label}
@@ -464,7 +507,8 @@ const MissionRow: React.FC<{
           style={{
             fontSize: '0.74rem',
             fontWeight: 700,
-            color: done ? 'var(--eq-best)' : 'var(--accent-coral)',
+            color: done ? 'var(--text-accent)' : 'var(--text-coral)',
+            flexShrink: 0,
           }}
         >
           {done ? '✓' : reward}

@@ -3,7 +3,7 @@
  */
 
 export type Locale = 'en' | 'es';
-export type AppTheme = 'light' | 'dark';
+export type AppTheme = 'light' | 'dark' | 'system';
 export type BoardThemeId = 'forest' | 'walnut' | 'slate' | 'obsidian';
 export type PieceColor = 'w' | 'b';
 export type PromotionPiece = 'q' | 'r' | 'b' | 'n';
