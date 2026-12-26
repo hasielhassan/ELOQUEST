@@ -392,7 +392,7 @@ export const LearnSurface: React.FC = () => {
     );
   }
 
-  // =================== EDITORIAL ACADEMY HUB (Refs 2 & 3) ===================
+  // =================== EDITORIAL ACADEMY HUB ===================
   const sortedMethods = [...METHODOLOGIES].sort(
     (a, b) => (user.methodologyScores[b.id] || 0) - (user.methodologyScores[a.id] || 0),
   );
@@ -404,7 +404,7 @@ export const LearnSurface: React.FC = () => {
 
   return (
     <div className="eq-stack-lg eq-animate-in">
-      {/* Editorial Title & Segmented Pills (Directly inspired by Visual Reference 2 & 3) */}
+      {/* Editorial Title & Segmented Pills */}
       <div>
         <div className="eq-display-kicker" style={{ marginBottom: 4 }}>
           {t(user.locale, 'masterChess')}
@@ -442,7 +442,7 @@ export const LearnSurface: React.FC = () => {
       {/* TAB 1: FEATURED ACADEMY CAROUSEL + 4 METHODOLOGIES */}
       {tab === 'courses' && (
         <div className="eq-stack-lg">
-          {/* Signature Forest Book Showcase Card (Directly echoes Reference 2 "Chess: Genesis") */}
+          {/* Signature Forest Showcase Card */}
           <div className="eq-card eq-card--forest" style={{ padding: 0 }}>
             <div
               style={{

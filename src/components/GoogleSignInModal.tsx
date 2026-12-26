@@ -25,8 +25,8 @@ export const GoogleSignInModal: React.FC = () => {
       setStatus('error');
       setErrorMsg(
         es
-          ? 'GOOGLE_CLIENT_ID aún no está configurado en el servidor.'
-          : 'GOOGLE_CLIENT_ID is not configured on this deployment yet.',
+          ? 'El inicio de sesión con Google no está disponible temporalmente.'
+          : 'Google Sign-In is temporarily unavailable.',
       );
       return;
     }

@@ -95,7 +95,7 @@ img {
   background: var(--text-muted);
 }
 
-/* Editorial Display Typography Helpers (matching attached visual references) */
+/* Editorial Display Typography Helpers */
 .eq-display-hero {
   font-family: var(--font-display);
   font-weight: 700;

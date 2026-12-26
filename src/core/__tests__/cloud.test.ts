@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assertSameOrigin,
   buildCookieHeader,
+  clearSessionCookieHeaders,
+  createSessionCookieHeader,
   generatePlayerTag,
   generateRoomCode,
   hmacSha256Hex,
+  LEGACY_SESSION_COOKIE_NAME,
   parseCookies,
-  sha256Base64Url,
+  readSessionClaims,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
   signToken,
   timingSafeEqualStrings,
   toBase64Url,
   verifyToken,
 } from '../../../worker/crypto';
 import {
+  extractJwtKid,
   verifyGoogleIdTokenWithJwks,
   type GoogleJwk,
 } from '../../../worker/jwks';
@@ -42,10 +49,14 @@ describe('Worker Crypto & Zero-PII Identity Helpers', () => {
   it('signs, verifies, and rejects tampered or expired session tokens', async () => {
     const secret = 'test-session-secret-32-bytes-long!!';
     const nowMs = 1_800_000_000_000;
-    const token = await signToken(secret, { pid: 'player-uuid-1' }, 3600, nowMs);
+    const token = await signToken(secret, { pid: 'player-uuid-1', sv: 2 }, 3600, nowMs);
 
-    const verified = await verifyToken<{ pid: string }>(secret, token, nowMs + 10_000);
-    expect(verified).toEqual({ pid: 'player-uuid-1' });
+    const verified = await verifyToken<{ pid: string; sv?: number }>(
+      secret,
+      token,
+      nowMs + 10_000,
+    );
+    expect(verified).toEqual({ pid: 'player-uuid-1', sv: 2 });
 
     // Tampered token fails
     const tampered = `${token.slice(0, -2)}aa`;
@@ -58,7 +69,7 @@ describe('Worker Crypto & Zero-PII Identity Helpers', () => {
     expect(await verifyToken('different-secret', token, nowMs + 10_000)).toBeNull();
   });
 
-  it('generates unambiguous room codes, 4-digit #tags, PKCE hashes, and HttpOnly cookies', async () => {
+  it('generates unambiguous room codes, 4-digit #tags, and safely parses malformed cookies', async () => {
     for (let i = 0; i < 20; i++) {
       const code = generateRoomCode(6);
       expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
@@ -67,27 +78,174 @@ describe('Worker Crypto & Zero-PII Identity Helpers', () => {
       expect(Number(tag)).toBeGreaterThanOrEqual(1000);
     }
 
-    const challenge = await sha256Base64Url('pkce-test-verifier');
-    expect(challenge.length).toBeGreaterThan(30);
-    expect(challenge).not.toContain('+');
-    expect(challenge).not.toContain('/');
-    expect(challenge).not.toContain('=');
-
     expect(await timingSafeEqualStrings('abc123', 'abc123')).toBe(true);
     expect(await timingSafeEqualStrings('abc123', 'abc124')).toBe(false);
 
-    const header = buildCookieHeader('eq_session', 'tok.sig', {
-      maxAgeSeconds: 3600,
+    const header = buildCookieHeader(SESSION_COOKIE_NAME, 'tok.sig', {
+      maxAgeSeconds: SESSION_TTL_SECONDS,
       secure: true,
       httpOnly: true,
-      sameSite: 'Lax',
+      sameSite: 'Strict',
     });
+    expect(header).toContain('__Host-eq_session=tok.sig');
+    expect(header).toContain('Path=/');
     expect(header).toContain('HttpOnly');
     expect(header).toContain('Secure');
-    expect(header).toContain('SameSite=Lax');
+    expect(header).toContain('SameSite=Strict');
+    expect(header).toContain(`Max-Age=${60 * 60 * 24 * 14}`);
 
-    const parsed = parseCookies('foo=1; eq_session=tok.sig; bar=baz');
-    expect(parsed.eq_session).toBe('tok.sig');
+    const parsed = parseCookies('foo=1; __Host-eq_session=tok.sig; bar=baz');
+    expect(parsed[SESSION_COOKIE_NAME]).toBe('tok.sig');
+
+    // Malformed percent encodings must fall back cleanly instead of throwing URIError
+    const malformed = parseCookies('bad=%E0%A4%A; ok=hello%20world; trailing=%');
+    expect(malformed.bad).toBe('%E0%A4%A');
+    expect(malformed.ok).toBe('hello world');
+    expect(malformed.trailing).toBe('%');
+  });
+
+  it('issues __Host-eq_session with SameSite=Strict on HTTPS, falls back on local HTTP, and dual-clears on logout', async () => {
+    const secret = 'session-secret-for-cookie-tests-1234';
+    const httpsReq = new Request('https://eloquest.hasielhassan.com/api/auth/google/verify', {
+      method: 'POST',
+    });
+    const httpsCookie = await createSessionCookieHeader(httpsReq, secret, 'player-1', 3);
+    expect(httpsCookie.startsWith('__Host-eq_session=')).toBe(true);
+    expect(httpsCookie).toContain('SameSite=Strict');
+    expect(httpsCookie).toContain('Secure');
+    expect(httpsCookie).toContain('HttpOnly');
+    expect(httpsCookie).toContain('Path=/');
+    expect(httpsCookie).not.toContain('Domain=');
+    expect(httpsCookie).toContain(`Max-Age=${60 * 60 * 24 * 14}`);
+
+    // Reading __Host-eq_session preserves pid and sv
+    const tokenVal = decodeURIComponent(httpsCookie.split(';')[0].split('=')[1]);
+    const authedReq = new Request('https://eloquest.hasielhassan.com/api/me', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${tokenVal}` },
+    });
+    expect(await readSessionClaims(authedReq, { SESSION_SECRET: secret })).toEqual({
+      pid: 'player-1',
+      sv: 3,
+    });
+
+    // Legacy eq_session cookie is still readable during transition
+    const legacyReq = new Request('https://eloquest.hasielhassan.com/api/me', {
+      headers: { Cookie: `${LEGACY_SESSION_COOKIE_NAME}=${tokenVal}` },
+    });
+    expect(await readSessionClaims(legacyReq, { SESSION_SECRET: secret })).toEqual({
+      pid: 'player-1',
+      sv: 3,
+    });
+
+    // Local HTTP dev uses eq_session without Secure so browsers accept it on localhost
+    const localReq = new Request('http://localhost:8787/api/auth/google/verify', {
+      method: 'POST',
+    });
+    const localCookie = await createSessionCookieHeader(localReq, secret, 'player-1', 1);
+    expect(localCookie.startsWith('eq_session=')).toBe(true);
+    expect(localCookie).toContain('SameSite=Strict');
+    expect(localCookie).not.toContain('Secure');
+
+    // Clearing cookies on HTTPS emits dual Set-Cookie headers for both __Host-eq_session and eq_session
+    const clearHttps = clearSessionCookieHeaders(httpsReq);
+    expect(clearHttps).toHaveLength(2);
+    expect(clearHttps[0]).toContain('__Host-eq_session=');
+    expect(clearHttps[0]).toContain('Max-Age=0');
+    expect(clearHttps[0]).toContain('SameSite=Strict');
+    expect(clearHttps[1]).toContain('eq_session=');
+    expect(clearHttps[1]).toContain('Max-Age=0');
+  });
+
+  it('enforces same-origin CSRF / CSWSH checks via assertSameOrigin', () => {
+    const prodEnv = { APP_ORIGIN: 'https://eloquest.hasielhassan.com' };
+
+    // Valid production same-origin POST
+    expect(
+      assertSameOrigin(
+        new Request('https://eloquest.hasielhassan.com/api/rooms', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://eloquest.hasielhassan.com',
+            'Sec-Fetch-Site': 'same-origin',
+          },
+        }),
+        prodEnv,
+      ),
+    ).toBe(true);
+
+    // Cross-origin attacker rejected
+    expect(
+      assertSameOrigin(
+        new Request('https://eloquest.hasielhassan.com/api/rooms', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://evil.example',
+            'Sec-Fetch-Site': 'cross-site',
+          },
+        }),
+        prodEnv,
+      ),
+    ).toBe(false);
+
+    // Sec-Fetch-Site: cross-site rejected even if Origin spoofed
+    expect(
+      assertSameOrigin(
+        new Request('https://eloquest.hasielhassan.com/api/rooms', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://eloquest.hasielhassan.com',
+            'Sec-Fetch-Site': 'cross-site',
+          },
+        }),
+        prodEnv,
+      ),
+    ).toBe(false);
+
+    // Missing Origin rejected
+    expect(
+      assertSameOrigin(
+        new Request('https://eloquest.hasielhassan.com/api/account', {
+          method: 'DELETE',
+        }),
+        prodEnv,
+      ),
+    ).toBe(false);
+
+    // Localhost dev origins rejected against production HTTPS target
+    expect(
+      assertSameOrigin(
+        new Request('https://eloquest.hasielhassan.com/api/rooms', {
+          method: 'POST',
+          headers: { Origin: 'http://localhost:5173' },
+        }),
+        prodEnv,
+      ),
+    ).toBe(false);
+
+    // Localhost Vite dev origin allowed against local Worker dev server
+    expect(
+      assertSameOrigin(
+        new Request('http://localhost:8787/api/rooms', {
+          method: 'POST',
+          headers: {
+            Origin: 'http://localhost:5173',
+            'Sec-Fetch-Site': 'same-site',
+          },
+        }),
+        prodEnv,
+      ),
+    ).toBe(true);
+
+    // 127.0.0.1 dev origin allowed against local 127.0.0.1 target
+    expect(
+      assertSameOrigin(
+        new Request('http://127.0.0.1:8787/api/rooms/ABC123/ws', {
+          method: 'GET',
+          headers: { Origin: 'http://127.0.0.1:5173' },
+        }),
+        prodEnv,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -294,5 +452,28 @@ describe('Google GIS RS256 JWKS ID-Token Verification', () => {
       exp: nowSec - 120,
     });
     expect(await verifyGoogleIdTokenWithJwks(expired, clientId, jwks, nowSec)).toBeNull();
+
+    // extractJwtKid extracts RS256 kid and rejects malformed or non-RS256 headers
+    expect(extractJwtKid(validJwt)).toBe('test-kid-1');
+    const hsHeader = toBase64Url(enc.encode(JSON.stringify({ alg: 'HS256', kid: 'test-kid-1' })));
+    expect(extractJwtKid(`${hsHeader}.${validJwt.split('.')[1]}.${validJwt.split('.')[2]}`)).toBeNull();
+    expect(extractJwtKid('not-a-jwt')).toBeNull();
+
+    // JWK with use: 'enc' rejected
+    const encJwks = { keys: [{ ...exportedPub, kid: 'test-kid-1', alg: 'RS256', use: 'enc' }] };
+    expect(await verifyGoogleIdTokenWithJwks(validJwt, clientId, encJwks, nowSec)).toBeNull();
+
+    // JWK with non-RS256 alg rejected
+    const wrongAlgJwks = { keys: [{ ...exportedPub, kid: 'test-kid-1', alg: 'PS256', use: 'sig' }] };
+    expect(await verifyGoogleIdTokenWithJwks(validJwt, clientId, wrongAlgJwks, nowSec)).toBeNull();
+
+    // Overly long sub (> 255 chars) rejected
+    const longSubJwt = await signJwt({
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      sub: 'u'.repeat(256),
+      exp: nowSec + 3600,
+    });
+    expect(await verifyGoogleIdTokenWithJwks(longSubJwt, clientId, jwks, nowSec)).toBeNull();
   });
 });

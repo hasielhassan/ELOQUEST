@@ -291,7 +291,7 @@ export const CloudIdentityCard: React.FC<CloudIdentityCardProps> = ({
               type="button"
               className="eq-btn eq-btn--primary eq-btn--sm"
               disabled={cloudLoading || !pwa.isOnline || !cloudConfig?.googleAuthEnabled}
-              onClick={() => startGoogleSignIn('profile')}
+              onClick={() => startGoogleSignIn()}
             >
               <ShieldCheck size={15} />
               {es ? 'Continuar con Google (Opcional)' : 'Continue with Google (Optional)'}
@@ -304,8 +304,8 @@ export const CloudIdentityCard: React.FC<CloudIdentityCardProps> = ({
                     ? 'Sin conexión — disponible cuando vuelvas a estar online.'
                     : 'Offline — available when back online.'
                   : es
-                    ? 'Configura GOOGLE_CLIENT_ID y secrets en Cloudflare Workers para activar el inicio de sesión.'
-                    : 'Configure GOOGLE_CLIENT_ID & Worker secrets in Cloudflare to enable Google Sign-In.'}
+                    ? 'El inicio de sesión con Google no está disponible en este momento.'
+                    : 'Google Sign-In is currently unavailable.'}
               </span>
             )}
           </div>

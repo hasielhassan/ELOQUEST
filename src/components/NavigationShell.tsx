@@ -197,7 +197,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
 
       {/* ==================== MAIN CONTENT COLUMN ==================== */}
       <div className="eq-main-column eq-main-column--with-sidebar">
-        {/* Top Bar (Inspired by Reference 2 & 3 user header) */}
+        {/* Top Bar */}
         <header className="eq-topbar">
           <button
             type="button"
@@ -336,7 +336,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
         <main className="eq-content">{children}</main>
       </div>
 
-      {/* ==================== MOBILE CIRCULAR BOTTOM NAV (Refs 2 & 3) ==================== */}
+      {/* ==================== MOBILE CIRCULAR BOTTOM NAV ==================== */}
       <nav className="eq-bottom-nav" aria-label="Mobile navigation">
         {navItems.map((item) => {
           const active = route === item.id;

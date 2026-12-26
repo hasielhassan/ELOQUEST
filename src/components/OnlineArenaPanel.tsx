@@ -295,8 +295,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       if (!created) {
         pushToast(
           es
-            ? 'Salas en línea no disponibles (despliega el Worker de Cloudflare o conéctate a internet).'
-            : 'Online rooms unavailable (requires Cloudflare Worker backend & internet).',
+            ? 'Las salas en línea no están disponibles en este momento. Revisa tu conexión a internet.'
+            : 'Online rooms are currently unavailable. Check your internet connection.',
           'error',
         );
         return;
@@ -510,7 +510,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             </div>
             <span className="eq-badge eq-badge--forest">
               <ShieldCheck size={13} />
-              {es ? 'Cloudflare Durable Object' : 'Cloudflare Durable Object'}
+              {es ? 'Partida Cifrada en Vivo' : 'Encrypted Live Match'}
             </span>
           </div>
 
@@ -613,7 +613,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 <button
                   type="button"
                   className="eq-btn eq-btn--outline eq-btn--sm"
-                  onClick={() => startGoogleSignIn('arena')}
+                  onClick={() => startGoogleSignIn()}
                 >
                   {es ? 'Iniciar con Google' : 'Sign in with Google'}
                 </button>

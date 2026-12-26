@@ -4,30 +4,47 @@
  * - Requires ONLY public `GOOGLE_CLIENT_ID` (NO `GOOGLE_CLIENT_SECRET` needed!).
  * - Cryptographically verifies Google's RS256 JWT signature against Google's public JWKS on the Worker.
  * - Immediately discards any email/name/avatar claims in memory — stores ONLY `HMAC-SHA256(IDENTITY_PEPPER, 'google:' + sub)`.
- * - Issues a stateless signed `HttpOnly; Secure; SameSite=Lax` session cookie.
+ * - Issues a signed `HttpOnly; Secure; SameSite=Strict` `__Host-eq_session` cookie (with server-side `session_version` revocation).
  */
 
 import {
-  buildCookieHeader,
+  assertSameOrigin,
+  clearSessionCookieHeaders,
+  createSessionCookieHeader,
   generatePlayerTag,
+  getSessionCookieName,
   hmacSha256Hex,
-  parseCookies,
-  signToken,
-  verifyToken,
+  LEGACY_SESSION_COOKIE_NAME,
+  readSessionClaims,
+  resolveRequestOrigin,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
+  type SessionClaims,
 } from './crypto';
 import {
+  extractJwtKid,
   verifyGoogleIdTokenWithJwks,
   type GoogleJwksResponse,
 } from './jwks';
 import { getIsoWeekKey, sanitizeDisplayName } from './validation';
 
-export const SESSION_COOKIE_NAME = 'eq_session';
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
-const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+export {
+  assertSameOrigin,
+  clearSessionCookieHeaders,
+  createSessionCookieHeader,
+  getSessionCookieName,
+  LEGACY_SESSION_COOKIE_NAME,
+  readSessionClaims,
+  resolveRequestOrigin,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
+  type SessionClaims,
+};
 
-export interface SessionClaims {
-  pid: string; // Internal opaque player UUID
-}
+const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000;
+
+let lastJwksForceRefreshMs = 0;
 
 interface GoogleVerifyConfig {
   clientId: string;
@@ -50,53 +67,9 @@ export function isGoogleAuthConfigured(env: Env): boolean {
   return getGoogleVerifyConfig(env) !== null;
 }
 
-export function resolveRequestOrigin(request: Request, env: Env): string {
-  const reqUrl = new URL(request.url);
-  if (reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1') {
-    return reqUrl.origin;
-  }
-  return env.APP_ORIGIN || reqUrl.origin;
-}
-
-export async function readSessionPlayerId(request: Request, env: Env): Promise<string | null> {
-  if (!env.SESSION_SECRET) return null;
-  const cookies = parseCookies(request.headers.get('Cookie'));
-  const raw = cookies[SESSION_COOKIE_NAME];
-  if (!raw) return null;
-  const claims = await verifyToken<SessionClaims>(env.SESSION_SECRET, raw);
-  return claims?.pid ?? null;
-}
-
-export function clearSessionCookieHeader(request: Request): string {
-  const isSecure = new URL(request.url).protocol === 'https:';
-  return buildCookieHeader(SESSION_COOKIE_NAME, '', {
-    maxAgeSeconds: 0,
-    secure: isSecure,
-    httpOnly: true,
-    sameSite: 'Lax',
-  });
-}
-
-export async function createSessionCookieHeader(
-  request: Request,
-  sessionSecret: string,
-  playerId: string,
-): Promise<string> {
-  const isSecure = new URL(request.url).protocol === 'https:';
-  const token = await signToken<SessionClaims>(
-    sessionSecret,
-    { pid: playerId },
-    SESSION_TTL_SECONDS,
-  );
-  return buildCookieHeader(SESSION_COOKIE_NAME, token, {
-    maxAgeSeconds: SESSION_TTL_SECONDS,
-    secure: isSecure,
-    httpOnly: true,
-    sameSite: 'Lax',
-  });
-}
-
-async function fetchGoogleJwks(bypassCache = false): Promise<GoogleJwksResponse | null> {
+async function fetchGoogleJwks(
+  bypassCache = false,
+): Promise<{ jwks: GoogleJwksResponse; fromCache: boolean } | null> {
   const cfCaches =
     typeof caches !== 'undefined'
       ? (caches as CacheStorage & { default?: Cache })
@@ -108,7 +81,10 @@ async function fetchGoogleJwks(bypassCache = false): Promise<GoogleJwksResponse 
     const cached = await cache.match(cacheKey);
     if (cached) {
       try {
-        return (await cached.json()) as GoogleJwksResponse;
+        return {
+          jwks: (await cached.json()) as GoogleJwksResponse,
+          fromCache: true,
+        };
       } catch {
         // Fall through to network fetch
       }
@@ -133,7 +109,10 @@ async function fetchGoogleJwks(bypassCache = false): Promise<GoogleJwksResponse 
   }
 
   try {
-    return JSON.parse(text) as GoogleJwksResponse;
+    return {
+      jwks: JSON.parse(text) as GoogleJwksResponse,
+      fromCache: false,
+    };
   } catch {
     return null;
   }
@@ -169,6 +148,7 @@ export interface GoogleVerifyOutcome {
 export async function verifyGoogleCredentialRequest(
   request: Request,
   env: Env,
+  parsedBody?: { credential?: unknown; localName?: unknown },
 ): Promise<GoogleVerifyOutcome> {
   const cfg = getGoogleVerifyConfig(env);
   if (!cfg) {
@@ -180,28 +160,47 @@ export async function verifyGoogleCredentialRequest(
   }
 
   let body: { credential?: unknown; localName?: unknown };
-  try {
-    body = (await request.json()) as { credential?: unknown; localName?: unknown };
-  } catch {
-    return { ok: false, error: 'Invalid JSON body.', httpStatus: 400 };
+  if (parsedBody) {
+    body = parsedBody;
+  } else {
+    try {
+      body = (await request.json()) as { credential?: unknown; localName?: unknown };
+    } catch {
+      return { ok: false, error: 'Invalid JSON body.', httpStatus: 400 };
+    }
   }
 
   if (typeof body.credential !== 'string' || body.credential.length < 40) {
     return { ok: false, error: 'Missing Google ID token.', httpStatus: 400 };
   }
 
-  // Try cached Google JWKS first; if key rotation caused a miss, retry once bypassing cache
-  let jwks = await fetchGoogleJwks(false);
-  let verified = jwks
+  const kid = extractJwtKid(body.credential);
+  if (!kid) {
+    return { ok: false, error: 'Invalid or expired Google ID token.', httpStatus: 401 };
+  }
+
+  // Try cached Google JWKS first; only bypass cache if `kid` is missing from cached keys
+  // AND at least 60 seconds have elapsed since the last forced refresh (anti-amplification DoS guard).
+  const initialFetch = await fetchGoogleJwks(false);
+  let jwks = initialFetch?.jwks ?? null;
+  const hasKidInInitial = Boolean(
+    jwks?.keys?.some((k) => k.kid === kid && k.kty === 'RSA'),
+  );
+
+  if (!hasKidInInitial && initialFetch?.fromCache) {
+    const now = Date.now();
+    if (now - lastJwksForceRefreshMs >= JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+      lastJwksForceRefreshMs = now;
+      const refreshed = await fetchGoogleJwks(true);
+      if (refreshed) {
+        jwks = refreshed.jwks;
+      }
+    }
+  }
+
+  const verified = jwks
     ? await verifyGoogleIdTokenWithJwks(body.credential, cfg.clientId, jwks)
     : null;
-
-  if (!verified) {
-    jwks = await fetchGoogleJwks(true);
-    verified = jwks
-      ? await verifyGoogleIdTokenWithJwks(body.credential, cfg.clientId, jwks)
-      : null;
-  }
 
   if (!verified) {
     return { ok: false, error: 'Invalid or expired Google ID token.', httpStatus: 401 };
@@ -218,6 +217,7 @@ export async function verifyGoogleCredentialRequest(
     .first<{ player_id: string }>();
 
   let playerId: string;
+  let sessionVersion = 1;
   let status: 'welcome' | 'registered' | 'name-taken';
 
   if (existingIdentity) {
@@ -225,6 +225,12 @@ export async function verifyGoogleCredentialRequest(
     await env.DB.prepare('UPDATE players SET last_active_at = ? WHERE id = ?')
       .bind(nowMs, playerId)
       .run();
+    const versionRow = await env.DB.prepare(
+      'SELECT session_version FROM players WHERE id = ? LIMIT 1',
+    )
+      .bind(playerId)
+      .first<{ session_version: number }>();
+    sessionVersion = versionRow?.session_version ?? 1;
     status = 'welcome';
   } else {
     playerId = crypto.randomUUID();
@@ -257,10 +263,16 @@ export async function verifyGoogleCredentialRequest(
       ).bind('google', subjectHash, playerId, nowMs),
     ]);
 
+    sessionVersion = 1;
     status = hasDuplicateName ? 'name-taken' : 'registered';
   }
 
-  const cookieHeader = await createSessionCookieHeader(request, cfg.sessionSecret, playerId);
+  const cookieHeader = await createSessionCookieHeader(
+    request,
+    cfg.sessionSecret,
+    playerId,
+    sessionVersion,
+  );
   console.log(
     JSON.stringify({
       message: 'google_id_token_verified',

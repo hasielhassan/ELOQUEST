@@ -1020,7 +1020,7 @@ export const ArenaSurface: React.FC = () => {
       {/* ==================== TAB 1: PLAY (CONFIGURATOR OR LIVE MATCH) ==================== */}
       {activeTab === 'play' && !inMatch && (
         <div className="eq-grid-12">
-          {/* Editorial Match Configurator — Directly inspired by Screen 3 of Visual References 2 & 3! */}
+          {/* Editorial Match Configurator */}
           <div className="eq-col-7 eq-card" style={{ padding: 0, overflow: 'hidden' }}>
             {/* Top Deep Forest Hero Banner with Robotic Hand & Walnut Board */}
             <div style={{ position: 'relative', background: 'var(--bg-hero)' }}>
@@ -1074,7 +1074,7 @@ export const ArenaSurface: React.FC = () => {
               </div>
             </div>
 
-            {/* Settings Pills ("Adjust the setting" from Reference 3) */}
+            {/* Match Configuration Pills */}
             <div style={{ padding: 24 }} className="eq-stack">
               <div className="eq-row" style={{ gap: 8 }}>
                 <Sliders size={18} color="var(--eq-forest-700)" />
@@ -1186,7 +1186,7 @@ export const ArenaSurface: React.FC = () => {
                 </label>
               )}
 
-              {/* Signature Deep Forest Bottom CTA Block (Reference 3) */}
+              {/* Deep Forest Bottom CTA Block */}
               <div className="eq-card eq-card--forest" style={{ padding: 20, marginTop: 6 }}>
                 <p
                   style={{
@@ -1276,7 +1276,7 @@ export const ArenaSurface: React.FC = () => {
       {/* ==================== ACTIVE LIVE MATCH STAGE ==================== */}
       {activeTab === 'play' && inMatch && (
         <div className="eq-grid-12">
-          {/* Board + Player Bars + Golden Clock Pills (Reference 1!) */}
+          {/* Board + Player Bars + Golden Clock Pills */}
           <div className="eq-col-7">
             <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
               {/* Mobile Eval Bar */}

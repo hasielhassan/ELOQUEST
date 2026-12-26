@@ -4,7 +4,7 @@
    ========================================================================== */
 
 :root {
-  /* Brand Palette — Inspired by Editorial Chess Academy References */
+  /* Brand Palette — Editorial Chess Academy */
   --eq-forest-950: #162921;
   --eq-forest-900: #1f3b2f;
   --eq-forest-800: #2a4c3d;
@@ -21,7 +21,7 @@
   --eq-coral-400: #f5ab9a;
   --eq-coral-100: #fdebe7;
 
-  /* Warm Medal & Clock Gold (Reference 1 Score & Timers) */
+  /* Warm Medal & Clock Gold */
   --eq-gold-600: #c9971c;
   --eq-gold-500: #f2c94c;
   --eq-gold-400: #f7d978;
@@ -116,7 +116,7 @@
   --board-hint: rgba(14, 165, 164, 0.45);
 }
 
-/* Obsidian Pine Dark Theme (Inspired by Reference 1's High-Contrast Night Mode) */
+/* Obsidian Pine Dark Theme (High-Contrast Night Mode) */
 [data-theme='dark'] {
   --bg-canvas: #0e1613;
   --bg-surface: #16221d;

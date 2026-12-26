@@ -16,7 +16,7 @@ import {
   calculateEloDelta,
   updateRatingDeviationAfterGame,
 } from '../src/core/training/RatingEngine';
-import { generateRandomBase64Url } from './crypto';
+import { generateRandomBase64Url, timingSafeEqualStrings } from './crypto';
 import { sanitizeDisplayName } from './validation';
 
 export interface SeatInfo {
@@ -102,14 +102,30 @@ export interface RoomInfoDto {
   movesCount: number;
 }
 
-interface WsAttachment {
+export type InitializeRoomResult =
+  | { created: true; room: RoomInfoDto }
+  | { created: false; alreadyExists: true };
+
+interface VerifiedCallerIdentity {
+  authenticated: boolean;
+  playerId: string | null;
+  displayName: string;
+  tag: string | null;
+  pvpElo: number;
+  pvpRd: number;
+  pvpGames: number;
+}
+
+interface WsAttachment extends VerifiedCallerIdentity {
   role: 'w' | 'b' | 'spectator';
   seatToken: string | null;
   connectionId: string;
+  pendingReclaim?: boolean;
 }
 
 interface ClientWsMessage {
   type:
+    | 'auth'
     | 'move'
     | 'resign'
     | 'offer_draw'
@@ -118,6 +134,7 @@ interface ClientWsMessage {
     | 'claim_timeout'
     | 'request_rematch'
     | 'ping';
+  seatToken?: string;
   from?: string;
   to?: string;
   promotion?: PromotionPiece;
@@ -125,28 +142,45 @@ interface ClientWsMessage {
 
 const WAITING_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 const FINISHED_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
+const ACTIVE_ABANDONED_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+const MAX_SOCKETS_PER_ROOM = 24; // 2 players + up to 22 spectators
+const MAX_SPECTATORS_PER_ROOM = 22;
+const MAX_WS_MESSAGE_BYTES = 4096;
+const WS_RATE_LIMIT_WINDOW_MS = 10_000;
+const WS_RATE_LIMIT_MAX_MESSAGES = 25;
+
+const MIN_RATED_PLIES = 8;
+const MAX_RATED_GAMES_PER_PAIR_24H = 3;
+const PAIR_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export class MatchRoom extends DurableObject<Env> {
+  private readonly rateLimits = new Map<string, { count: number; windowStartMs: number }>();
+  private readonly textEncoder = new TextEncoder();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS room_state (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          state_json TEXT NOT NULL
-        )
-      `);
-    });
+  }
+
+  /** Lazily initializes SQLite storage only when a room is legitimately created. */
+  private ensureSchema(): void {
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS room_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        state_json TEXT NOT NULL
+      )
+    `);
   }
 
   private loadState(): RoomState | null {
-    const rows = this.ctx.storage.sql
-      .exec<{ state_json: string }>('SELECT state_json FROM room_state WHERE id = 1')
-      .toArray();
-    if (rows.length === 0) return null;
     try {
+      const rows = this.ctx.storage.sql
+        .exec<{ state_json: string }>('SELECT state_json FROM room_state WHERE id = 1')
+        .toArray();
+      if (rows.length === 0) return null;
       return JSON.parse(rows[0].state_json) as RoomState;
     } catch {
+      // Uninitialized room (table does not exist yet) or malformed JSON
       return null;
     }
   }
@@ -158,6 +192,98 @@ export class MatchRoom extends DurableObject<Env> {
        ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json`,
       JSON.stringify(state),
     );
+  }
+
+  private checkSocketRateLimit(connectionId: string, nowMs: number): boolean {
+    const entry = this.rateLimits.get(connectionId);
+    if (!entry || nowMs - entry.windowStartMs >= WS_RATE_LIMIT_WINDOW_MS) {
+      this.rateLimits.set(connectionId, { count: 1, windowStartMs: nowMs });
+      if (this.rateLimits.size > 64) {
+        for (const [id, rec] of this.rateLimits) {
+          if (nowMs - rec.windowStartMs >= WS_RATE_LIMIT_WINDOW_MS) {
+            this.rateLimits.delete(id);
+          }
+        }
+      }
+      return true;
+    }
+    entry.count += 1;
+    return entry.count <= WS_RATE_LIMIT_MAX_MESSAGES;
+  }
+
+  private countSpectators(): number {
+    let spectators = 0;
+    for (const sock of this.ctx.getWebSockets()) {
+      const att = sock.deserializeAttachment() as WsAttachment | null;
+      if (!att || att.role === 'spectator') {
+        spectators += 1;
+      }
+    }
+    return spectators;
+  }
+
+  private claimOpenSeat(
+    state: RoomState,
+    caller: VerifiedCallerIdentity,
+  ): { role: 'w' | 'b' | 'spectator'; seatToken: string | null } {
+    if (state.status !== 'waiting') {
+      return { role: 'spectator', seatToken: null };
+    }
+
+    const newSeat: SeatInfo = {
+      seatToken: generateRandomBase64Url(18),
+      authenticated: caller.authenticated,
+      playerId: caller.playerId,
+      displayName: caller.displayName,
+      tag: caller.tag,
+      pvpElo: caller.pvpElo,
+      pvpRd: caller.pvpRd,
+      pvpGames: caller.pvpGames,
+      connected: true,
+    };
+
+    let assignedRole: 'w' | 'b' | 'spectator' = 'spectator';
+    let assignedToken: string | null = null;
+
+    if (!state.seats.w && !state.seats.b) {
+      const firstColor: PieceColor =
+        state.hostColorPref === 'w'
+          ? 'w'
+          : state.hostColorPref === 'b'
+            ? 'b'
+            : (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 0
+              ? 'w'
+              : 'b';
+      state.seats[firstColor] = newSeat;
+      assignedRole = firstColor;
+      assignedToken = newSeat.seatToken;
+    } else if (!state.seats.w) {
+      state.seats.w = newSeat;
+      assignedRole = 'w';
+      assignedToken = newSeat.seatToken;
+    } else if (!state.seats.b) {
+      state.seats.b = newSeat;
+      assignedRole = 'b';
+      assignedToken = newSeat.seatToken;
+    }
+
+    // Start the match as soon as both seats are occupied
+    if (state.seats.w && state.seats.b && state.status === 'waiting') {
+      const nowMs = Date.now();
+      state.status = 'active';
+      state.startedAt = nowMs;
+      state.turnStartedAt = nowMs;
+      state.ratedActive = Boolean(
+        state.ratedRequested &&
+          state.seats.w.authenticated &&
+          state.seats.b.authenticated &&
+          state.seats.w.playerId &&
+          state.seats.b.playerId &&
+          state.seats.w.playerId !== state.seats.b.playerId,
+      );
+    }
+
+    return { role: assignedRole, seatToken: assignedToken };
   }
 
   private toPublicSeat(seat: SeatInfo | null): PublicSeatView | null {
@@ -208,7 +334,11 @@ export class MatchRoom extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(nowMs + Math.max(500, remaining + 250));
       return;
     }
-    await this.ctx.storage.setAlarm(nowMs + WAITING_EXPIRY_MS);
+    const remainingAbandonedMs = Math.max(
+      60_000,
+      ACTIVE_ABANDONED_EXPIRY_MS - Math.max(0, nowMs - state.updatedAt),
+    );
+    await this.ctx.storage.setAlarm(nowMs + remainingAbandonedMs);
   }
 
   private refreshConnectedFlags(state: RoomState): void {
@@ -298,135 +428,162 @@ export class MatchRoom extends DurableObject<Env> {
     state.winner = result === 'white' ? 'w' : result === 'black' ? 'b' : null;
     state.termination = termination;
 
-    // Server-verified PvP rating update in D1:
-    // Only when rated, both seats are distinct authenticated cloud players, and >= 2 plies were played.
+    // Server-verified PvP rating update in D1 (with anti-win-trading guards):
+    // Requires ratedActive, distinct authenticated cloud players, (>= 8 plies OR checkmate),
+    // and at most 3 rated games between the exact same pair in the last 24 hours.
     const white = state.seats.w;
     const black = state.seats.b;
+    const sufficientGameLength =
+      state.moves.length >= MIN_RATED_PLIES || termination === 'checkmate';
     const eligibleForRating =
       state.ratedActive &&
       !state.ratedRecorded &&
-      state.moves.length >= 2 &&
+      sufficientGameLength &&
       Boolean(white?.authenticated && white.playerId) &&
       Boolean(black?.authenticated && black.playerId) &&
       white!.playerId !== black!.playerId;
 
     if (eligibleForRating && white?.playerId && black?.playerId) {
       try {
-        const whiteRes: 'win' | 'draw' | 'loss' =
-          result === 'white' ? 'win' : result === 'draw' ? 'draw' : 'loss';
-        const blackRes: 'win' | 'draw' | 'loss' =
-          result === 'black' ? 'win' : result === 'draw' ? 'draw' : 'loss';
-
-        const whiteRow = await this.env.DB.prepare(
-          'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+        const pairWindowStart = nowMs - PAIR_RATE_WINDOW_MS;
+        const recentPairRow = await this.env.DB.prepare(
+          `SELECT COUNT(*) AS count
+           FROM pvp_matches
+           WHERE rated = 1
+             AND played_at >= ?
+             AND (
+               (white_player_id = ? AND black_player_id = ?)
+               OR (white_player_id = ? AND black_player_id = ?)
+             )`,
         )
-          .bind(white.playerId)
-          .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
-        const blackRow = await this.env.DB.prepare(
-          'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
-        )
-          .bind(black.playerId)
-          .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+          .bind(
+            pairWindowStart,
+            white.playerId,
+            black.playerId,
+            black.playerId,
+            white.playerId,
+          )
+          .first<{ count: number }>();
 
-        if (whiteRow && blackRow) {
-          const whiteDelta = calculateEloDelta(
-            whiteRow.pvp_elo,
-            blackRow.pvp_elo,
-            whiteRes,
-            whiteRow.pvp_games,
-            whiteRow.pvp_rd,
-          );
-          const blackDelta = calculateEloDelta(
-            blackRow.pvp_elo,
-            whiteRow.pvp_elo,
-            blackRes,
-            blackRow.pvp_games,
-            blackRow.pvp_rd,
-          );
+        const pairRatedCount24h = recentPairRow?.count ?? 0;
 
-          const whiteNewElo = Math.max(400, Math.min(2800, whiteRow.pvp_elo + whiteDelta));
-          const blackNewElo = Math.max(400, Math.min(2800, blackRow.pvp_elo + blackDelta));
-          const whiteNewRd = updateRatingDeviationAfterGame(whiteRow.pvp_rd);
-          const blackNewRd = updateRatingDeviationAfterGame(blackRow.pvp_rd);
+        if (pairRatedCount24h < MAX_RATED_GAMES_PER_PAIR_24H) {
+          const whiteRes: 'win' | 'draw' | 'loss' =
+            result === 'white' ? 'win' : result === 'draw' ? 'draw' : 'loss';
+          const blackRes: 'win' | 'draw' | 'loss' =
+            result === 'black' ? 'win' : result === 'draw' ? 'draw' : 'loss';
 
-          const matchId = crypto.randomUUID();
-          await this.env.DB.batch([
-            this.env.DB.prepare(
-              `UPDATE players SET
-                pvp_elo = ?,
-                pvp_rd = ?,
-                pvp_games = pvp_games + 1,
-                pvp_wins = pvp_wins + ?,
-                pvp_draws = pvp_draws + ?,
-                pvp_losses = pvp_losses + ?,
-                last_active_at = ?
-              WHERE id = ?`,
-            ).bind(
-              whiteNewElo,
-              whiteNewRd,
-              whiteRes === 'win' ? 1 : 0,
-              whiteRes === 'draw' ? 1 : 0,
-              whiteRes === 'loss' ? 1 : 0,
-              nowMs,
-              white.playerId,
-            ),
-            this.env.DB.prepare(
-              `UPDATE players SET
-                pvp_elo = ?,
-                pvp_rd = ?,
-                pvp_games = pvp_games + 1,
-                pvp_wins = pvp_wins + ?,
-                pvp_draws = pvp_draws + ?,
-                pvp_losses = pvp_losses + ?,
-                last_active_at = ?
-              WHERE id = ?`,
-            ).bind(
-              blackNewElo,
-              blackNewRd,
-              blackRes === 'win' ? 1 : 0,
-              blackRes === 'draw' ? 1 : 0,
-              blackRes === 'loss' ? 1 : 0,
-              nowMs,
-              black.playerId,
-            ),
-            this.env.DB.prepare(
-              `INSERT INTO pvp_matches (
-                id, room_code, white_player_id, black_player_id,
-                result, termination, time_control, rated,
-                white_elo_before, white_elo_after, black_elo_before, black_elo_after,
-                moves_count, played_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-            ).bind(
-              matchId,
-              state.roomCode,
-              white.playerId,
-              black.playerId,
-              result,
-              termination,
-              state.timeControlLabel,
+          const whiteRow = await this.env.DB.prepare(
+            'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+          )
+            .bind(white.playerId)
+            .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+          const blackRow = await this.env.DB.prepare(
+            'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+          )
+            .bind(black.playerId)
+            .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+
+          if (whiteRow && blackRow) {
+            const whiteDelta = calculateEloDelta(
               whiteRow.pvp_elo,
-              whiteNewElo,
               blackRow.pvp_elo,
+              whiteRes,
+              whiteRow.pvp_games,
+              whiteRow.pvp_rd,
+            );
+            const blackDelta = calculateEloDelta(
+              blackRow.pvp_elo,
+              whiteRow.pvp_elo,
+              blackRes,
+              blackRow.pvp_games,
+              blackRow.pvp_rd,
+            );
+
+            const whiteNewElo = Math.max(400, Math.min(2800, whiteRow.pvp_elo + whiteDelta));
+            const blackNewElo = Math.max(400, Math.min(2800, blackRow.pvp_elo + blackDelta));
+            const whiteNewRd = updateRatingDeviationAfterGame(whiteRow.pvp_rd);
+            const blackNewRd = updateRatingDeviationAfterGame(blackRow.pvp_rd);
+
+            const matchId = crypto.randomUUID();
+            await this.env.DB.batch([
+              this.env.DB.prepare(
+                `UPDATE players SET
+                  pvp_elo = ?,
+                  pvp_rd = ?,
+                  pvp_games = pvp_games + 1,
+                  pvp_wins = pvp_wins + ?,
+                  pvp_draws = pvp_draws + ?,
+                  pvp_losses = pvp_losses + ?,
+                  last_active_at = ?
+                WHERE id = ?`,
+              ).bind(
+                whiteNewElo,
+                whiteNewRd,
+                whiteRes === 'win' ? 1 : 0,
+                whiteRes === 'draw' ? 1 : 0,
+                whiteRes === 'loss' ? 1 : 0,
+                nowMs,
+                white.playerId,
+              ),
+              this.env.DB.prepare(
+                `UPDATE players SET
+                  pvp_elo = ?,
+                  pvp_rd = ?,
+                  pvp_games = pvp_games + 1,
+                  pvp_wins = pvp_wins + ?,
+                  pvp_draws = pvp_draws + ?,
+                  pvp_losses = pvp_losses + ?,
+                  last_active_at = ?
+                WHERE id = ?`,
+              ).bind(
+                blackNewElo,
+                blackNewRd,
+                blackRes === 'win' ? 1 : 0,
+                blackRes === 'draw' ? 1 : 0,
+                blackRes === 'loss' ? 1 : 0,
+                nowMs,
+                black.playerId,
+              ),
+              this.env.DB.prepare(
+                `INSERT INTO pvp_matches (
+                  id, room_code, white_player_id, black_player_id,
+                  result, termination, time_control, rated,
+                  white_elo_before, white_elo_after, black_elo_before, black_elo_after,
+                  moves_count, played_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+              ).bind(
+                matchId,
+                state.roomCode,
+                white.playerId,
+                black.playerId,
+                result,
+                termination,
+                state.timeControlLabel,
+                whiteRow.pvp_elo,
+                whiteNewElo,
+                blackRow.pvp_elo,
+                blackNewElo,
+                state.moves.length,
+                nowMs,
+              ),
+            ]);
+
+            white.pvpElo = whiteNewElo;
+            white.pvpRd = whiteNewRd;
+            white.pvpGames = whiteRow.pvp_games + 1;
+            black.pvpElo = blackNewElo;
+            black.pvpRd = blackNewRd;
+            black.pvpGames = blackRow.pvp_games + 1;
+
+            state.ratedRecorded = true;
+            state.ratingUpdate = {
+              whiteDelta,
+              blackDelta,
+              whiteNewElo,
               blackNewElo,
-              state.moves.length,
-              nowMs,
-            ),
-          ]);
-
-          white.pvpElo = whiteNewElo;
-          white.pvpRd = whiteNewRd;
-          white.pvpGames = whiteRow.pvp_games + 1;
-          black.pvpElo = blackNewElo;
-          black.pvpRd = blackNewRd;
-          black.pvpGames = blackRow.pvp_games + 1;
-
-          state.ratedRecorded = true;
-          state.ratingUpdate = {
-            whiteDelta,
-            blackDelta,
-            whiteNewElo,
-            blackNewElo,
-          };
+            };
+          }
         }
       } catch (err) {
         console.error(
@@ -444,7 +601,7 @@ export class MatchRoom extends DurableObject<Env> {
     this.broadcastState(state);
   }
 
-  /** RPC: Initializes a fresh multiplayer room. */
+  /** RPC: Initializes a fresh multiplayer room, rejecting collisions with active/waiting rooms. */
   async initializeRoom(params: {
     roomCode: string;
     timeControlLabel: string;
@@ -454,7 +611,17 @@ export class MatchRoom extends DurableObject<Env> {
     rated: boolean;
     creatorDisplayName: string;
     creatorTag: string | null;
-  }): Promise<RoomInfoDto> {
+  }): Promise<InitializeRoomResult> {
+    const existing = this.loadState();
+    if (
+      existing &&
+      (existing.status !== 'finished' || this.ctx.getWebSockets().length > 0)
+    ) {
+      return { created: false, alreadyExists: true };
+    }
+
+    this.ensureSchema();
+
     const nowMs = Date.now();
     const baseMs = params.baseSeconds * 1000;
     const state: RoomState = {
@@ -491,16 +658,19 @@ export class MatchRoom extends DurableObject<Env> {
     await this.scheduleNextAlarm(state);
 
     return {
-      roomCode: state.roomCode,
-      status: state.status,
-      timeControlLabel: state.timeControlLabel,
-      baseSeconds: state.baseSeconds,
-      incrementSeconds: state.incrementSeconds,
-      ratedRequested: state.ratedRequested,
-      ratedActive: state.ratedActive,
-      white: null,
-      black: null,
-      movesCount: 0,
+      created: true,
+      room: {
+        roomCode: state.roomCode,
+        status: state.status,
+        timeControlLabel: state.timeControlLabel,
+        baseSeconds: state.baseSeconds,
+        incrementSeconds: state.incrementSeconds,
+        ratedRequested: state.ratedRequested,
+        ratedActive: state.ratedActive,
+        white: null,
+        black: null,
+        movesCount: 0,
+      },
     };
   }
 
@@ -534,6 +704,11 @@ export class MatchRoom extends DurableObject<Env> {
       return new Response('Room not found or expired', { status: 404 });
     }
 
+    const currentSockets = this.ctx.getWebSockets();
+    if (currentSockets.length >= MAX_SOCKETS_PER_ROOM) {
+      return new Response('Room connection limit reached', { status: 429 });
+    }
+
     const authenticated = request.headers.get('X-Eq-Authenticated') === '1';
     const playerId = authenticated ? request.headers.get('X-Eq-Player-Id') : null;
     const displayName = sanitizeDisplayName(request.headers.get('X-Eq-Display-Name'));
@@ -541,81 +716,62 @@ export class MatchRoom extends DurableObject<Env> {
     const pvpElo = Number(request.headers.get('X-Eq-Pvp-Elo') || 1000);
     const pvpRd = Number(request.headers.get('X-Eq-Pvp-Rd') || 240);
     const pvpGames = Number(request.headers.get('X-Eq-Pvp-Games') || 0);
-    const incomingSeatToken = request.headers.get('X-Eq-Seat-Token') || '';
+    const reclaiming = request.headers.get('X-Eq-Reclaiming') === '1';
+
+    const caller: VerifiedCallerIdentity = {
+      authenticated,
+      playerId,
+      displayName,
+      tag,
+      pvpElo,
+      pvpRd,
+      pvpGames,
+    };
 
     let assignedRole: 'w' | 'b' | 'spectator' = 'spectator';
     let assignedToken: string | null = null;
+    let pendingReclaim = false;
 
-    // 1. Reconnect to an existing seat by seatToken OR matching authenticated playerId
+    // 1. Authenticated players auto-reconnect immediately by verified playerId
     if (
-      state.seats.w &&
-      ((incomingSeatToken && state.seats.w.seatToken === incomingSeatToken) ||
-        (playerId && state.seats.w.playerId === playerId))
+      authenticated &&
+      playerId &&
+      state.seats.w?.authenticated &&
+      state.seats.w.playerId === playerId
     ) {
       assignedRole = 'w';
       assignedToken = state.seats.w.seatToken;
       state.seats.w.displayName = displayName;
       state.seats.w.connected = true;
     } else if (
-      state.seats.b &&
-      ((incomingSeatToken && state.seats.b.seatToken === incomingSeatToken) ||
-        (playerId && state.seats.b.playerId === playerId))
+      authenticated &&
+      playerId &&
+      state.seats.b?.authenticated &&
+      state.seats.b.playerId === playerId
     ) {
       assignedRole = 'b';
       assignedToken = state.seats.b.seatToken;
       state.seats.b.displayName = displayName;
       state.seats.b.connected = true;
+    } else if (reclaiming) {
+      // Defer seat assignment until the client sends `{ type: 'auth', seatToken }` over the open socket
+      // so a refreshing guest in a waiting room does not accidentally claim the opponent's seat.
+      assignedRole = 'spectator';
+      assignedToken = null;
+      pendingReclaim = true;
     } else if (state.status === 'waiting') {
-      // 2. Claim an open seat
-      const newSeat: SeatInfo = {
-        seatToken: generateRandomBase64Url(18),
-        authenticated,
-        playerId,
-        displayName,
-        tag,
-        pvpElo,
-        pvpRd,
-        pvpGames,
-        connected: true,
-      };
+      const claimed = this.claimOpenSeat(state, caller);
+      assignedRole = claimed.role;
+      assignedToken = claimed.seatToken;
+    }
 
-      if (!state.seats.w && !state.seats.b) {
-        const firstColor: PieceColor =
-          state.hostColorPref === 'w'
-            ? 'w'
-            : state.hostColorPref === 'b'
-              ? 'b'
-              : (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 0
-                ? 'w'
-                : 'b';
-        state.seats[firstColor] = newSeat;
-        assignedRole = firstColor;
-        assignedToken = newSeat.seatToken;
-      } else if (!state.seats.w) {
-        state.seats.w = newSeat;
-        assignedRole = 'w';
-        assignedToken = newSeat.seatToken;
-      } else if (!state.seats.b) {
-        state.seats.b = newSeat;
-        assignedRole = 'b';
-        assignedToken = newSeat.seatToken;
-      }
-
-      // Start the match as soon as both seats are occupied
-      if (state.seats.w && state.seats.b && state.status === 'waiting') {
-        const nowMs = Date.now();
-        state.status = 'active';
-        state.startedAt = nowMs;
-        state.turnStartedAt = nowMs;
-        state.ratedActive = Boolean(
-          state.ratedRequested &&
-            state.seats.w.authenticated &&
-            state.seats.b.authenticated &&
-            state.seats.w.playerId &&
-            state.seats.b.playerId &&
-            state.seats.w.playerId !== state.seats.b.playerId,
-        );
-      }
+    // Reserve 2 slots for players by capping non-reclaiming spectators at MAX_SPECTATORS_PER_ROOM
+    if (
+      assignedRole === 'spectator' &&
+      !pendingReclaim &&
+      this.countSpectators() >= MAX_SPECTATORS_PER_ROOM
+    ) {
+      return new Response('Spectator limit reached', { status: 429 });
     }
 
     const pair = new WebSocketPair();
@@ -623,9 +779,11 @@ export class MatchRoom extends DurableObject<Env> {
 
     this.ctx.acceptWebSocket(server);
     const attachment: WsAttachment = {
+      ...caller,
       role: assignedRole,
       seatToken: assignedToken,
       connectionId: crypto.randomUUID(),
+      pendingReclaim,
     };
     server.serializeAttachment(attachment);
 
@@ -638,6 +796,23 @@ export class MatchRoom extends DurableObject<Env> {
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== 'string') return;
+    if (
+      message.length > MAX_WS_MESSAGE_BYTES ||
+      this.textEncoder.encode(message).byteLength > MAX_WS_MESSAGE_BYTES
+    ) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Message exceeds maximum size.' }));
+      return;
+    }
+
+    const att = ws.deserializeAttachment() as WsAttachment | null;
+    if (!att) return;
+
+    const nowMs = Date.now();
+    if (!this.checkSocketRateLimit(att.connectionId, nowMs)) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded. Slow down.' }));
+      return;
+    }
+
     let payload: ClientWsMessage;
     try {
       payload = JSON.parse(message) as ClientWsMessage;
@@ -646,20 +821,106 @@ export class MatchRoom extends DurableObject<Env> {
     }
 
     if (payload.type === 'ping') {
-      ws.send(JSON.stringify({ type: 'pong', serverTime: Date.now() }));
+      ws.send(JSON.stringify({ type: 'pong', serverTime: nowMs }));
       return;
     }
 
     const state = this.loadState();
     if (!state) return;
 
-    const att = ws.deserializeAttachment() as WsAttachment | null;
-    if (!att || att.role === 'spectator') {
+    // Post-connect seat-token reclaim handshake (keeps seatToken out of URLs and logs)
+    if (payload.type === 'auth') {
+      if (att.role === 'w' || att.role === 'b') {
+        // Already assigned to a seat (e.g., authenticated player auto-reconnected on upgrade)
+        return;
+      }
+
+      const candidateToken =
+        typeof payload.seatToken === 'string' ? payload.seatToken.trim() : '';
+
+      let matchedRole: 'w' | 'b' | null = null;
+      let matchedToken: string | null = null;
+
+      if (candidateToken.length > 0 && candidateToken.length <= 128) {
+        // Only allow seatToken reclaim for guest seats, OR when verified playerId matches seat.playerId
+        const canReclaimWhite =
+          state.seats.w !== null &&
+          (!state.seats.w.authenticated ||
+            (att.authenticated &&
+              att.playerId !== null &&
+              att.playerId === state.seats.w.playerId));
+        const canReclaimBlack =
+          state.seats.b !== null &&
+          (!state.seats.b.authenticated ||
+            (att.authenticated &&
+              att.playerId !== null &&
+              att.playerId === state.seats.b.playerId));
+
+        if (
+          canReclaimWhite &&
+          state.seats.w &&
+          (await timingSafeEqualStrings(candidateToken, state.seats.w.seatToken))
+        ) {
+          matchedRole = 'w';
+          matchedToken = state.seats.w.seatToken;
+          state.seats.w.displayName = att.displayName;
+          state.seats.w.connected = true;
+        } else if (
+          canReclaimBlack &&
+          state.seats.b &&
+          (await timingSafeEqualStrings(candidateToken, state.seats.b.seatToken))
+        ) {
+          matchedRole = 'b';
+          matchedToken = state.seats.b.seatToken;
+          state.seats.b.displayName = att.displayName;
+          state.seats.b.connected = true;
+        }
+      }
+
+      if (matchedRole) {
+        ws.serializeAttachment({
+          ...att,
+          role: matchedRole,
+          seatToken: matchedToken,
+          pendingReclaim: false,
+        });
+        this.saveState(state);
+        await this.scheduleNextAlarm(state);
+        this.broadcastState(state);
+        return;
+      }
+
+      if (att.pendingReclaim) {
+        // Stale or mismatched stored token: if room is still waiting with an open seat, claim it now
+        const claimed = this.claimOpenSeat(state, att);
+        if (claimed.role !== 'spectator') {
+          ws.serializeAttachment({
+            ...att,
+            role: claimed.role,
+            seatToken: claimed.seatToken,
+            pendingReclaim: false,
+          });
+          this.saveState(state);
+          await this.scheduleNextAlarm(state);
+          this.broadcastState(state);
+          return;
+        }
+
+        ws.serializeAttachment({ ...att, pendingReclaim: false });
+        if (this.countSpectators() > MAX_SPECTATORS_PER_ROOM) {
+          ws.close(1008, 'Spectator limit reached');
+          return;
+        }
+        ws.send(JSON.stringify(this.buildSnapshotPayload(state, 'spectator', null, nowMs)));
+      }
+      return;
+    }
+
+    if (att.role === 'spectator') {
       ws.send(JSON.stringify({ type: 'error', message: 'Spectators cannot make moves.' }));
       return;
     }
     const role: PieceColor = att.role;
-    const nowMs = Date.now();
 
     if (payload.type === 'move') {
       if (state.status !== 'active') {
@@ -847,19 +1108,27 @@ export class MatchRoom extends DurableObject<Env> {
     }
   }
 
-  override async webSocketClose(): Promise<void> {
+  override async webSocketClose(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as WsAttachment | null;
+    if (att?.connectionId) {
+      this.rateLimits.delete(att.connectionId);
+    }
     const state = this.loadState();
     if (!state) return;
     this.broadcastState(state);
   }
 
-  override async webSocketError(): Promise<void> {
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as WsAttachment | null;
+    if (att?.connectionId) {
+      this.rateLimits.delete(att.connectionId);
+    }
     const state = this.loadState();
     if (!state) return;
     this.broadcastState(state);
   }
 
-  /** Alarm handler: enforces exact clock timeouts and purges stale rooms. */
+  /** Alarm handler: enforces exact clock timeouts and purges stale/abandoned rooms. */
   override async alarm(): Promise<void> {
     const state = this.loadState();
     if (!state) return;
@@ -880,7 +1149,8 @@ export class MatchRoom extends DurableObject<Env> {
     const inactiveMs = nowMs - state.updatedAt;
     const shouldExpire =
       (state.status === 'waiting' && inactiveMs >= WAITING_EXPIRY_MS) ||
-      (state.status === 'finished' && inactiveMs >= FINISHED_EXPIRY_MS);
+      (state.status === 'finished' && inactiveMs >= FINISHED_EXPIRY_MS) ||
+      (state.status === 'active' && inactiveMs >= ACTIVE_ABANDONED_EXPIRY_MS);
 
     if (shouldExpire && this.ctx.getWebSockets().length === 0) {
       this.ctx.storage.sql.exec('DELETE FROM room_state');

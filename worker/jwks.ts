@@ -43,6 +43,29 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 /**
+ * Extracts the unverified JWT header `kid` (key ID) from a compact RS256 JWS string.
+ * Returns null if the JWT header is malformed, not RS256, or lacks a valid `kid`.
+ */
+export function extractJwtKid(credential: string): string | null {
+  const parts = credential.split('.');
+  if (parts.length !== 3 || !parts[0]) return null;
+  try {
+    const header = JSON.parse(textDecoder.decode(fromBase64Url(parts[0]))) as JwtHeader;
+    if (
+      header.alg !== 'RS256' ||
+      typeof header.kid !== 'string' ||
+      !header.kid ||
+      header.kid.length > 128
+    ) {
+      return null;
+    }
+    return header.kid;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Cryptographically verifies a Google GIS ID token (RS256) against Google's public JWKS.
  * Discards email, real name, and avatar claims immediately and returns only minimal verified identity fields.
  */
@@ -70,7 +93,13 @@ export async function verifyGoogleIdTokenWithJwks(
     return null;
   }
 
-  const jwk = jwks.keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  const jwk = jwks.keys.find(
+    (k) =>
+      k.kid === header.kid &&
+      k.kty === 'RSA' &&
+      (!k.use || k.use === 'sig') &&
+      (!k.alg || k.alg === 'RS256'),
+  );
   if (!jwk) return null;
 
   const iss = claims.iss;
@@ -79,6 +108,7 @@ export async function verifyGoogleIdTokenWithJwks(
     claims.aud !== expectedClientId ||
     typeof claims.sub !== 'string' ||
     claims.sub.length < 4 ||
+    claims.sub.length > 255 ||
     typeof claims.exp !== 'number' ||
     claims.exp < nowSec - 60 ||
     (typeof claims.nbf === 'number' && claims.nbf > nowSec + 60)

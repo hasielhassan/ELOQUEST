@@ -30,7 +30,7 @@
   box-shadow: none;
 }
 
-/* Signature Deep Forest Editorial Card (References 2 & 3) */
+/* Signature Deep Forest Editorial Card */
 .eq-card--forest {
   background: linear-gradient(155deg, var(--bg-hero) 0%, var(--bg-hero-deep) 100%);
   color: var(--text-on-hero);
@@ -151,7 +151,7 @@
   background: rgba(214, 69, 69, 0.2);
 }
 
-/* Circular Outlined Icon Button (Signature Motif in References 2 & 3) */
+/* Circular Outlined Icon Button */
 .eq-icon-circle {
   width: 44px;
   height: 44px;
@@ -276,7 +276,7 @@
   color: var(--eq-gold-400);
 }
 
-/* Golden Clock Pill (Reference 1) */
+/* Golden Clock Pill */
 .eq-clock-pill {
   display: inline-flex;
   align-items: center;
