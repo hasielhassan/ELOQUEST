@@ -3,10 +3,12 @@
  */
 
 import { generateRoomCode } from './crypto';
+import type { RoomInfoDto } from './match-room';
 import {
-  clearSessionCookieHeader,
+  assertSameOrigin,
+  clearSessionCookieHeaders,
   isGoogleAuthConfigured,
-  readSessionPlayerId,
+  readSessionClaims,
   resolveRequestOrigin,
   verifyGoogleCredentialRequest,
 } from './oauth';
@@ -18,6 +20,18 @@ import {
   validateCheckinDelta,
   type IncomingCheckinPayload,
 } from './validation';
+
+export { assertSameOrigin };
+
+const MAX_JSON_BODY_BYTES = 16_384;
+const SAFE_WS_HANDSHAKE_HEADERS = [
+  'Upgrade',
+  'Connection',
+  'Sec-WebSocket-Key',
+  'Sec-WebSocket-Version',
+  'Sec-WebSocket-Extensions',
+  'Sec-WebSocket-Protocol',
+] as const;
 
 export interface PlayerRow {
   id: string;
@@ -42,6 +56,7 @@ export interface PlayerRow {
   last_checkin_at: number;
   created_at: number;
   last_active_at: number;
+  session_version?: number;
 }
 
 export interface CloudPlayerDto {
@@ -65,6 +80,75 @@ export interface CloudPlayerDto {
   pvpDraws: number;
   pvpLosses: number;
   lastCheckinAt: number;
+}
+
+type JsonReadResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number; error: string };
+
+const textDecoder = new TextDecoder();
+
+/**
+ * Safely reads a JSON object body enforcing `application/json` Content-Type and a strict byte limit.
+ */
+export async function readJsonBodyWithLimit<T extends Record<string, unknown>>(
+  request: Request,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<JsonReadResult<T>> {
+  const contentType = request.headers.get('Content-Type')?.toLowerCase() ?? '';
+  if (!contentType.includes('application/json')) {
+    return { ok: false, status: 415, error: 'Content-Type must be application/json.' };
+  }
+
+  const contentLengthHeader = request.headers.get('Content-Length');
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      return { ok: false, status: 413, error: 'Request payload too large.' };
+    }
+  }
+
+  if (!request.body) {
+    return { ok: false, status: 400, error: 'Missing JSON body.' };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, status: 413, error: 'Request payload too large.' };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return { ok: false, status: 400, error: 'Failed to read request body.' };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(textDecoder.decode(combined));
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: 'Invalid JSON body.' };
+    }
+    return { ok: true, data: parsed as T };
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid JSON body.' };
+  }
 }
 
 async function toPlayerDto(db: D1Database, row: PlayerRow): Promise<CloudPlayerDto> {
@@ -102,12 +186,20 @@ async function loadAuthenticatedPlayer(
   request: Request,
   env: Env,
 ): Promise<PlayerRow | null> {
-  const playerId = await readSessionPlayerId(request, env);
-  if (!playerId) return null;
+  const claims = await readSessionClaims(request, env);
+  if (!claims?.pid) return null;
   const row = await env.DB.prepare('SELECT * FROM players WHERE id = ? LIMIT 1')
-    .bind(playerId)
+    .bind(claims.pid)
     .first<PlayerRow>();
-  return row ?? null;
+  if (!row) return null;
+  if ((claims.sv ?? 1) !== (row.session_version ?? 1)) {
+    return null;
+  }
+  return row;
+}
+
+function clearSessionExtraHeaders(request: Request): Array<[string, string]> {
+  return clearSessionCookieHeaders(request).map((cookie) => ['Set-Cookie', cookie]);
 }
 
 function noStoreJson(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {
@@ -124,6 +216,13 @@ export async function handleApiRequest(
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+
+  // Enforce same-origin check on all state-mutating endpoints (CSRF protection)
+  if (method === 'POST' || method === 'PATCH' || method === 'DELETE') {
+    if (!assertSameOrigin(request, env)) {
+      return noStoreJson({ error: 'Cross-origin request rejected.' }, 403);
+    }
+  }
 
   // 1. Public capability discovery (GOOGLE_CLIENT_ID is intentionally public for browser GIS)
   if (path === '/api/config' && method === 'GET') {
@@ -143,7 +242,15 @@ export async function handleApiRequest(
 
   // 2. Optional Google GIS ID-token verification (no GOOGLE_CLIENT_SECRET required)
   if (path === '/api/auth/google/verify' && method === 'POST') {
-    const outcome = await verifyGoogleCredentialRequest(request, env);
+    const parsed = await readJsonBodyWithLimit<{
+      credential?: unknown;
+      localName?: unknown;
+    }>(request);
+    if (!parsed.ok) {
+      return noStoreJson({ ok: false, error: parsed.error }, parsed.status);
+    }
+
+    const outcome = await verifyGoogleCredentialRequest(request, env, parsed.data);
     if (!outcome.ok || !outcome.playerId || !outcome.cookieHeader) {
       return noStoreJson(
         { ok: false, error: outcome.error ?? 'Authentication failed' },
@@ -170,11 +277,15 @@ export async function handleApiRequest(
   }
 
   if (path === '/api/auth/logout' && method === 'POST') {
-    return noStoreJson(
-      { ok: true },
-      200,
-      { 'Set-Cookie': clearSessionCookieHeader(request) },
-    );
+    const player = await loadAuthenticatedPlayer(request, env);
+    if (player) {
+      await env.DB.prepare(
+        'UPDATE players SET session_version = session_version + 1 WHERE id = ?',
+      )
+        .bind(player.id)
+        .run();
+    }
+    return noStoreJson({ ok: true }, 200, clearSessionExtraHeaders(request));
   }
 
   // 3. Authenticated player profile
@@ -195,12 +306,11 @@ export async function handleApiRequest(
       return noStoreJson({ error: 'Authentication required' }, 401);
     }
 
-    let body: { displayName?: unknown };
-    try {
-      body = (await request.json()) as { displayName?: unknown };
-    } catch {
-      return noStoreJson({ error: 'Invalid JSON body' }, 400);
+    const parsed = await readJsonBodyWithLimit<{ displayName?: unknown }>(request);
+    if (!parsed.ok) {
+      return noStoreJson({ error: parsed.error }, parsed.status);
     }
+    const body = parsed.data;
 
     if (!isValidDisplayNameInput(body.displayName)) {
       return noStoreJson(
@@ -239,6 +349,14 @@ export async function handleApiRequest(
       return noStoreJson({ error: 'Authentication required' }, 401);
     }
 
+    const parsed = await readJsonBodyWithLimit<
+      Record<string, unknown> & Partial<IncomingCheckinPayload>
+    >(request);
+    if (!parsed.ok) {
+      return noStoreJson({ error: parsed.error }, parsed.status);
+    }
+    const payload = parsed.data;
+
     const nowMs = Date.now();
     if (
       player.last_checkin_at > 0 &&
@@ -252,13 +370,6 @@ export async function handleApiRequest(
         },
         200,
       );
-    }
-
-    let payload: Partial<IncomingCheckinPayload>;
-    try {
-      payload = (await request.json()) as Partial<IncomingCheckinPayload>;
-    } catch {
-      return noStoreJson({ error: 'Invalid JSON body' }, 400);
     }
 
     const validated = validateCheckinDelta(
@@ -286,7 +397,7 @@ export async function handleApiRequest(
       nowMs,
     );
 
-    await env.DB.prepare(
+    const updateRes = await env.DB.prepare(
       `UPDATE players SET
         training_elo = ?,
         training_rd = ?,
@@ -299,7 +410,8 @@ export async function handleApiRequest(
         losses = ?,
         last_checkin_at = ?,
         last_active_at = ?
-      WHERE id = ?`,
+      WHERE id = ?
+        AND (last_checkin_at = 0 OR ? - last_checkin_at >= ?)`,
     )
       .bind(
         validated.trainingElo,
@@ -314,8 +426,25 @@ export async function handleApiRequest(
         nowMs,
         nowMs,
         player.id,
+        nowMs,
+        CHECKIN_MIN_INTERVAL_MS,
       )
       .run();
+
+    if ((updateRes.meta.changes ?? 0) === 0) {
+      const latest =
+        (await env.DB.prepare('SELECT * FROM players WHERE id = ? LIMIT 1')
+          .bind(player.id)
+          .first<PlayerRow>()) ?? player;
+      return noStoreJson(
+        {
+          ok: true,
+          throttled: true,
+          player: await toPlayerDto(env.DB, latest),
+        },
+        200,
+      );
+    }
 
     const updated: PlayerRow = {
       ...player,
@@ -345,11 +474,7 @@ export async function handleApiRequest(
   if (path === '/api/account' && method === 'DELETE') {
     const player = await loadAuthenticatedPlayer(request, env);
     if (!player) {
-      return noStoreJson(
-        { ok: true },
-        200,
-        { 'Set-Cookie': clearSessionCookieHeader(request) },
-      );
+      return noStoreJson({ ok: true }, 200, clearSessionExtraHeaders(request));
     }
 
     // Foreign key cascades delete auth_identities and null out player refs in pvp_matches
@@ -363,7 +488,7 @@ export async function handleApiRequest(
     return noStoreJson(
       { ok: true, deleted: true },
       200,
-      { 'Set-Cookie': clearSessionCookieHeader(request) },
+      clearSessionExtraHeaders(request),
     );
   }
 
@@ -394,7 +519,7 @@ export async function handleApiRequest(
 
       const entries = (result.results ?? []).map((r, index) => ({
         rank: index + 1,
-        id: r.id,
+        id: `${r.display_name}#${r.tag}`,
         displayName: r.display_name,
         tag: r.tag,
         rating: r.pvp_elo,
@@ -416,7 +541,8 @@ export async function handleApiRequest(
         },
         {
           headers: {
-            'Cache-Control': viewer ? 'private, max-age=15' : 'public, max-age=60',
+            'Cache-Control': viewer ? 'private, no-store' : 'public, max-age=60',
+            Vary: 'Cookie',
           },
         },
       );
@@ -442,7 +568,7 @@ export async function handleApiRequest(
 
     const entries = (result.results ?? []).map((r, index) => ({
       rank: index + 1,
-      id: r.id,
+      id: `${r.display_name}#${r.tag}`,
       displayName: r.display_name,
       tag: r.tag,
       rating: r.training_elo,
@@ -461,7 +587,8 @@ export async function handleApiRequest(
       },
       {
         headers: {
-          'Cache-Control': viewer ? 'private, max-age=15' : 'public, max-age=60',
+          'Cache-Control': viewer ? 'private, no-store' : 'public, max-age=60',
+          Vary: 'Cookie',
         },
       },
     );
@@ -469,19 +596,18 @@ export async function handleApiRequest(
 
   // 7. Real-Time Multiplayer Room Creation (Durable Object)
   if (path === '/api/rooms' && method === 'POST') {
-    let body: {
+    const parsed = await readJsonBodyWithLimit<{
       timeControlLabel?: string;
       baseSeconds?: number;
       incrementSeconds?: number;
       hostColorPref?: 'w' | 'b' | 'random';
       rated?: boolean;
       guestName?: string;
-    };
-    try {
-      body = (await request.json()) as typeof body;
-    } catch {
-      body = {};
+    }>(request);
+    if (!parsed.ok) {
+      return noStoreJson({ error: parsed.error }, parsed.status);
     }
+    const body = parsed.data;
 
     const player = await loadAuthenticatedPlayer(request, env);
     const baseSeconds = Math.max(0, Math.min(3600, Math.round(Number(body.baseSeconds ?? 600))));
@@ -498,25 +624,39 @@ export async function handleApiRequest(
     // Only allow rated PvP rooms when created by an authenticated cloud player
     const rated = Boolean(body.rated && player);
 
-    const code = generateRoomCode(6);
-    const stub = env.MATCH_ROOM.getByName(code);
-    const created = await stub.initializeRoom({
-      roomCode: code,
-      timeControlLabel,
-      baseSeconds,
-      incrementSeconds,
-      hostColorPref,
-      rated,
-      creatorDisplayName: player
-        ? player.display_name
-        : sanitizeDisplayName(body.guestName),
-      creatorTag: player?.tag ?? null,
-    });
+    let createdRoom: RoomInfoDto | null = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateRoomCode(6);
+      const stub = env.MATCH_ROOM.getByName(code);
+      const result = await stub.initializeRoom({
+        roomCode: code,
+        timeControlLabel,
+        baseSeconds,
+        incrementSeconds,
+        hostColorPref,
+        rated,
+        creatorDisplayName: player
+          ? player.display_name
+          : sanitizeDisplayName(body.guestName),
+        creatorTag: player?.tag ?? null,
+      });
+      if (result.created) {
+        createdRoom = result.room;
+        break;
+      }
+    }
+
+    if (!createdRoom) {
+      return noStoreJson(
+        { error: 'Unable to allocate a unique room code. Please try again.' },
+        503,
+      );
+    }
 
     const origin = resolveRequestOrigin(request, env);
     return noStoreJson({
-      ...created,
-      inviteUrl: `${origin}/#/arena?room=${code}`,
+      ...createdRoom,
+      inviteUrl: `${origin}/#/arena?room=${createdRoom.roomCode}`,
     });
   }
 
@@ -536,20 +676,31 @@ export async function handleApiRequest(
     }
 
     if (action === 'ws' && method === 'GET') {
+      if (!assertSameOrigin(request, env)) {
+        return new Response('Cross-origin WebSocket rejected', { status: 403 });
+      }
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
 
       const player = await loadAuthenticatedPlayer(request, env);
       const guestName = sanitizeDisplayName(url.searchParams.get('name'));
-      const seatToken = url.searchParams.get('seatToken') ?? '';
+      const reclaiming = url.searchParams.get('reclaiming') === '1';
 
-      // Forward verified caller identity to the MatchRoom Durable Object
+      // Build clean WebSocket upgrade headers — never forward client-supplied X-Eq-* or secret query params
       const forwardUrl = new URL(request.url);
       forwardUrl.pathname = '/ws';
-      const forwardHeaders = new Headers(request.headers);
+      forwardUrl.search = '';
+
+      const forwardHeaders = new Headers();
+      for (const headerName of SAFE_WS_HANDSHAKE_HEADERS) {
+        const value = request.headers.get(headerName);
+        if (value !== null) {
+          forwardHeaders.set(headerName, value);
+        }
+      }
       forwardHeaders.set('X-Eq-Room-Code', code);
-      forwardHeaders.set('X-Eq-Seat-Token', seatToken);
+      forwardHeaders.set('X-Eq-Reclaiming', reclaiming ? '1' : '0');
       if (player) {
         forwardHeaders.set('X-Eq-Authenticated', '1');
         forwardHeaders.set('X-Eq-Player-Id', player.id);

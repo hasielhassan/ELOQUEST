@@ -10,7 +10,7 @@ interface ProgressRingProps {
 }
 
 /**
- * Circular Score & Accuracy Ring inspired by Visual Reference 1.
+ * Circular Score & Accuracy Ring.
  */
 export const ProgressRing: React.FC<ProgressRingProps> = ({
   percent,

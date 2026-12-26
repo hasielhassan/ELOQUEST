@@ -1,6 +1,5 @@
 /**
- * Resolves static asset URLs safely across root domains (eloquest.hasielhassan.com)
- * and subpaths (hasielhassan.com/ELOQUEST/).
+ * Resolves static asset URLs safely against the configured Vite `BASE_URL`.
  */
 export function assetUrl(relativePath: string): string {
   const base = import.meta.env.BASE_URL || '/';

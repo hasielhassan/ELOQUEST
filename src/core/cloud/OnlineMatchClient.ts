@@ -126,7 +126,7 @@ export class OnlineMatchClient {
     const params = new URLSearchParams({
       name: this.displayName,
     });
-    if (seatToken) params.set('seatToken', seatToken);
+    if (seatToken) params.set('reclaiming', '1');
 
     const wsUrl = `${protocol}//${window.location.host}/api/rooms/${encodeURIComponent(this.roomCode)}/ws?${params.toString()}`;
 
@@ -137,6 +137,10 @@ export class OnlineMatchClient {
       ws.onopen = () => {
         this.reconnectAttempts = 0;
         this.callbacks.onStatus('connected');
+        const storedToken = readStoredSeatToken(this.roomCode);
+        if (storedToken && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'auth', seatToken: storedToken }));
+        }
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
           if (this.ws?.readyState === WebSocket.OPEN) {

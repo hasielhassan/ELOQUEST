@@ -27,6 +27,11 @@ import {
   updateGlicko2,
   type PlacementResponse,
 } from '../training/PlacementEngine';
+import {
+  createDefaultState,
+  exportUserStateJson,
+  parseImportedStateJson,
+} from '../storage/Persistence';
 import { getDueCardIds, reviewSrsCard } from '../training/SrsScheduler';
 import { DIAGNOSTIC_TESTS } from '../../data/diagnostic';
 import { PUZZLE_BANK } from '../../data/puzzles';
@@ -343,5 +348,129 @@ describe('Pedagogical Dataset Integrity', () => {
     }
 
     expect(blackCount).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe('Persistence Backup Import Hardening', () => {
+  it('clamps out-of-range numeric fields, validates enums, caps arrays, and strips prototype pollution/unknown keys', () => {
+    const raw = JSON.stringify({
+      app: 'ELOQUEST',
+      state: {
+        elo: 99999,
+        ratingDeviation: 10,
+        xp: -500,
+        level: 999999,
+        streak: -42,
+        puzzleRushBest: 9999,
+        gamesPlayed: -3,
+        wins: 2_000_000,
+        draws: -1,
+        losses: 10,
+        name: '  A Very Long Display Name Exceeding 24 Chars\u0000\u0007  ',
+        locale: 'fr',
+        appTheme: 'neon',
+        boardTheme: 'invalid',
+        preferredMethodology: 'unknown',
+        skills: { tactics: 250, openings: -20, endgames: 50, vision: NaN, precision: 100 },
+        methodologyScores: { tactical: 500, traps: -10, woodpecker: 80, positional: 74 },
+        eloHistory: Array.from({ length: 40 }, (_, i) => i * 200),
+        accuracyHistory: Array.from({ length: 40 }, (_, i) => i * 10),
+        completedNodes: Array.from({ length: 600 }, (_, i) => `node_${i}`),
+        completedPuzzles: Array.from({ length: 600 }, (_, i) => `puz_${i}`),
+        gameArchive: Array.from({ length: 80 }, (_, i) => ({
+          id: `g_${i}`,
+          playedAt: 1700000000000,
+          mode: 'invalid-mode',
+          playerColor: 'z',
+          opponentName: 'Bot',
+          opponentElo: 9999,
+          timeControlLabel: '10 min',
+          result: 'hacked',
+          termination: 'checkmate',
+          accuracy: 150,
+          eloDelta: 9999,
+          pgn: '1. e4 e5',
+          finalFen: '8/8/8/8/8/8/8/8 w - - 0 1',
+          movesCount: 2,
+          injectedField: 'bad',
+        })),
+        srsCards: {
+          p1: {
+            itemId: 'p1',
+            repetitions: 3,
+            intervalDays: 999999,
+            easeFactor: 99,
+            dueAt: 1700000000000,
+            lastReviewedAt: 1700000000000,
+            lapses: -5,
+          },
+          constructor: { itemId: 'bad' },
+          prototype: { itemId: 'bad' },
+        },
+        injectedTopLevel: 'should-be-stripped',
+      },
+    });
+    // Inject raw __proto__ key into JSON payload to test prototype pollution defense
+    const poisonedRaw = raw.replace(
+      '"injectedTopLevel":"should-be-stripped"',
+      '"__proto__":{"polluted":true},"injectedTopLevel":"should-be-stripped"',
+    );
+
+    const imported = parseImportedStateJson(poisonedRaw);
+    expect(imported).not.toBeNull();
+    expect(imported!.elo).toBe(2600);
+    expect(imported!.ratingDeviation).toBe(45);
+    expect(imported!.xp).toBe(0);
+    expect(imported!.level).toBe(25_000);
+    expect(imported!.streak).toBe(0);
+    expect(imported!.puzzleRushBest).toBe(500);
+    expect(imported!.gamesPlayed).toBe(0);
+    expect(imported!.wins).toBe(1_000_000);
+    expect(imported!.draws).toBe(0);
+    expect(imported!.losses).toBe(10);
+    expect(imported!.name.length).toBeLessThanOrEqual(24);
+    expect(imported!.name).not.toContain('\u0000');
+    expect(imported!.locale).toBe('en');
+    expect(imported!.appTheme).toBe('light');
+    expect(imported!.boardTheme).toBe('forest');
+    expect(imported!.preferredMethodology).toBe('tactical');
+    expect(imported!.skills.tactics).toBe(100);
+    expect(imported!.skills.openings).toBe(0);
+    expect(imported!.skills.endgames).toBe(50);
+    expect(imported!.methodologyScores.tactical).toBe(100);
+    expect(imported!.methodologyScores.traps).toBe(0);
+    expect(imported!.eloHistory.length).toBe(20);
+    expect(imported!.eloHistory.every((v) => v >= 400 && v <= 2600)).toBe(true);
+    expect(imported!.accuracyHistory.length).toBe(20);
+    expect(imported!.accuracyHistory.every((v) => v >= 0 && v <= 100)).toBe(true);
+    expect(imported!.completedNodes.length).toBe(500);
+    expect(imported!.completedPuzzles.length).toBe(500);
+    expect(imported!.gameArchive.length).toBe(50);
+    expect(imported!.gameArchive[0].mode).toBe('stockfish');
+    expect(imported!.gameArchive[0].playerColor).toBe('w');
+    expect(imported!.gameArchive[0].result).toBe('draw');
+    expect(imported!.gameArchive[0].accuracy).toBe(100);
+    expect(imported!.gameArchive[0].eloDelta).toBe(500);
+    expect('injectedField' in imported!.gameArchive[0]).toBe(false);
+    expect(imported!.srsCards.p1.easeFactor).toBe(5.0);
+    expect(imported!.srsCards.p1.lapses).toBe(0);
+    expect(Object.prototype.hasOwnProperty.call(imported!.srsCards, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(imported!.srsCards, 'prototype')).toBe(false);
+    expect('injectedTopLevel' in imported!).toBe(false);
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+  });
+
+  it('rejects oversized, malformed, or non-numeric backups', () => {
+    expect(parseImportedStateJson('')).toBeNull();
+    expect(parseImportedStateJson('not json')).toBeNull();
+    expect(parseImportedStateJson('{"elo":"1200","xp":50}')).toBeNull();
+    expect(parseImportedStateJson('[]')).toBeNull();
+    expect(parseImportedStateJson('a'.repeat(1024 * 1024 + 1))).toBeNull();
+
+    const valid = createDefaultState();
+    const roundTrip = parseImportedStateJson(exportUserStateJson(valid));
+    expect(roundTrip).not.toBeNull();
+    expect(roundTrip!.elo).toBe(valid.elo);
+    expect(roundTrip!.xp).toBe(valid.xp);
   });
 });

@@ -101,7 +101,7 @@ interface AppContextValue {
   exportBackup: () => string;
   importBackup: (raw: string) => boolean;
   triggerPwaInstall: () => Promise<void>;
-  startGoogleSignIn: (returnTo?: 'profile' | 'arena') => void;
+  startGoogleSignIn: () => void;
   closeGoogleSignIn: () => void;
   completeGoogleSignIn: (credential: string) => Promise<{ ok: boolean; error?: string }>;
   refreshCloudSession: () => Promise<CloudPlayerProfile | null>;
@@ -274,61 +274,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setUser((prev) => (prev.onboarded ? prev : { ...prev, onboarded: true }));
     }
 
-    // Check optional cloud status & handle Google OAuth redirect feedback
-    const cloudFlag = initial.params.get('cloud');
-    const cloudError = initial.params.get('cloudError');
-
-    void refreshCloudSession().then((profile) => {
-      const es = userRef.current.locale === 'es';
-      if (cloudError) {
-        pushToast(
-          cloudError === 'cancelled'
-            ? es
-              ? 'Inicio de sesión con Google cancelado — sigues en modo local'
-              : 'Google sign-in cancelled — continuing locally'
-            : es
-              ? 'No se pudo completar el inicio de sesión con Google'
-              : 'Could not complete Google sign-in',
-          'error',
-        );
-        window.history.replaceState(null, '', `#/${initial.route}`);
-        return;
-      }
-
-      if (profile && cloudFlag) {
-        setUser((prev) => ({
-          ...prev,
-          onboarded: true,
-          name: profile.displayName,
-        }));
-        if (cloudFlag === 'name-taken' || profile.duplicateNameCount > 1) {
-          setNameConflictSuggested(true);
-          pushToast(
-            es
-              ? `Cuenta creada (${profile.displayName}#${profile.tag}) · Hay otro jugador con ese apodo`
-              : `Registered as ${profile.displayName}#${profile.tag} · Another player shares this name`,
-            'info',
-          );
-        } else if (cloudFlag === 'registered') {
-          pushToast(
-            es
-              ? `Identidad en la nube creada: ${profile.displayName}#${profile.tag}`
-              : `Cloud identity reserved: ${profile.displayName}#${profile.tag}`,
-            'level',
-          );
-        } else {
-          pushToast(
-            es
-              ? `Bienvenido de nuevo, ${profile.displayName}#${profile.tag}`
-              : `Welcome back, ${profile.displayName}#${profile.tag}`,
-            'xp',
-          );
-        }
-        // Automatically perform an initial validated check-in of local training stats
-        void syncCloudCheckin(true);
-        window.history.replaceState(null, '', `#/${initial.route}`);
-      }
-    });
+    // Discover optional cloud configuration and active session
+    void refreshCloudSession();
 
     const onHashChange = () => {
       const parsed = parseHashLocation();
@@ -346,7 +293,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       unsubEngine();
       window.removeEventListener('hashchange', onHashChange);
     };
-  }, [pushToast, refreshCloudSession, syncCloudCheckin]);
+  }, [refreshCloudSession]);
 
   const openArenaWithIntent = useCallback(
     (intent: ArenaLaunchIntent) => {
@@ -573,12 +520,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setInstallGuideOpen(true);
   }, [pwa.canInstallNative, pushToast, user.locale]);
 
-  const startGoogleSignIn = useCallback(
-    (_returnTo: 'profile' | 'arena' = 'profile') => {
-      setGoogleSignInModalOpen(true);
-    },
-    [],
-  );
+  const startGoogleSignIn = useCallback(() => {
+    setGoogleSignInModalOpen(true);
+  }, []);
 
   const closeGoogleSignIn = useCallback(() => {
     setGoogleSignInModalOpen(false);

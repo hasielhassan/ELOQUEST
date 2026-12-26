@@ -48,11 +48,6 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
   return toHex(await hmacSha256Bytes(secret, message));
 }
 
-export async function sha256Base64Url(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input));
-  return toBase64Url(new Uint8Array(digest));
-}
-
 /**
  * Constant-time string comparison using fixed-length SHA-256 digests so lengths never leak via timing.
  */
@@ -158,7 +153,13 @@ export function parseCookies(cookieHeader: string | null): Record<string, string
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) cookies[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
+    }
   }
   return cookies;
 }
@@ -189,12 +190,148 @@ export function buildCookieHeader(
   return segments.join('; ');
 }
 
-export function decodeJwtPayloadUnsafe<T>(jwt: string): T | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    return JSON.parse(textDecoder.decode(fromBase64Url(parts[1]))) as T;
-  } catch {
-    return null;
+export const SESSION_COOKIE_NAME = '__Host-eq_session';
+export const LEGACY_SESSION_COOKIE_NAME = 'eq_session';
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days
+
+export interface SessionClaims {
+  pid: string; // Internal opaque player UUID
+  sv?: number; // Server-side session revocation version
+}
+
+export function resolveRequestOrigin(
+  request: Request,
+  env: { APP_ORIGIN?: string },
+): string {
+  const reqUrl = new URL(request.url);
+  if (reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1') {
+    return reqUrl.origin;
   }
+  return env.APP_ORIGIN || reqUrl.origin;
+}
+
+/**
+ * Enforces same-origin protection for mutating HTTP endpoints and WebSocket upgrades (CSRF / CSWSH defense).
+ * Requires a valid matching `Origin` header and rejects `Sec-Fetch-Site: cross-site`.
+ */
+export function assertSameOrigin(
+  request: Request,
+  env: { APP_ORIGIN?: string },
+): boolean {
+  const secFetchSite = request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return false;
+  }
+
+  const originHeader = request.headers.get('Origin')?.trim();
+  if (!originHeader) {
+    return false;
+  }
+
+  const expectedOrigin = resolveRequestOrigin(request, env);
+  if (originHeader === expectedOrigin) {
+    return true;
+  }
+
+  let reqUrl: URL;
+  let originUrl: URL;
+  try {
+    reqUrl = new URL(request.url);
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+
+  const isLocalTarget =
+    reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1';
+  if (isLocalTarget && originUrl.protocol === 'http:') {
+    if (
+      originHeader === 'http://localhost:5173' ||
+      originHeader === 'http://localhost:8787' ||
+      originUrl.hostname === '127.0.0.1'
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isLocalHttpDevRequest(request: Request): boolean {
+  const reqUrl = new URL(request.url);
+  return (
+    reqUrl.protocol === 'http:' &&
+    (reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1')
+  );
+}
+
+export function getSessionCookieName(request: Request): string {
+  const isSecure = new URL(request.url).protocol === 'https:';
+  return isSecure && !isLocalHttpDevRequest(request)
+    ? SESSION_COOKIE_NAME
+    : LEGACY_SESSION_COOKIE_NAME;
+}
+
+export async function readSessionClaims(
+  request: Request,
+  env: { SESSION_SECRET?: string },
+): Promise<SessionClaims | null> {
+  if (!env.SESSION_SECRET) return null;
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const hostRaw = cookies[SESSION_COOKIE_NAME];
+  if (hostRaw) {
+    const claims = await verifyToken<SessionClaims>(env.SESSION_SECRET, hostRaw);
+    if (claims?.pid) return claims;
+  }
+  const legacyRaw = cookies[LEGACY_SESSION_COOKIE_NAME];
+  if (legacyRaw) {
+    const claims = await verifyToken<SessionClaims>(env.SESSION_SECRET, legacyRaw);
+    if (claims?.pid) return claims;
+  }
+  return null;
+}
+
+export function clearSessionCookieHeaders(request: Request): string[] {
+  const isSecure = new URL(request.url).protocol === 'https:';
+  const headers: string[] = [];
+  if (isSecure) {
+    headers.push(
+      buildCookieHeader(SESSION_COOKIE_NAME, '', {
+        maxAgeSeconds: 0,
+        secure: true,
+        httpOnly: true,
+        sameSite: 'Strict',
+      }),
+    );
+  }
+  headers.push(
+    buildCookieHeader(LEGACY_SESSION_COOKIE_NAME, '', {
+      maxAgeSeconds: 0,
+      secure: isSecure,
+      httpOnly: true,
+      sameSite: 'Strict',
+    }),
+  );
+  return headers;
+}
+
+export async function createSessionCookieHeader(
+  request: Request,
+  sessionSecret: string,
+  playerId: string,
+  sessionVersion = 1,
+): Promise<string> {
+  const isSecure = new URL(request.url).protocol === 'https:';
+  const cookieName = getSessionCookieName(request);
+  const token = await signToken<SessionClaims>(
+    sessionSecret,
+    { pid: playerId, sv: sessionVersion },
+    SESSION_TTL_SECONDS,
+  );
+  return buildCookieHeader(cookieName, token, {
+    maxAgeSeconds: SESSION_TTL_SECONDS,
+    secure: isSecure,
+    httpOnly: true,
+    sameSite: 'Strict',
+  });
 }

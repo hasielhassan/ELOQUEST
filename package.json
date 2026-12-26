@@ -1,13 +1,12 @@
 {
   "name": "eloquest",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:worker": "wrangler dev",
-    "build": "tsc -b && vite build && cp dist/index.html dist/404.html",
-    "build:gh-subpath": "VITE_BASE_PATH=/ELOQUEST/ npm run build",
+    "build": "tsc -b && vite build",
     "cf:types": "wrangler types",
     "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply eloquest-db --local",
@@ -24,8 +23,7 @@
     "chess.js": "^1.4.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "stockfish": "^19.0.2"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

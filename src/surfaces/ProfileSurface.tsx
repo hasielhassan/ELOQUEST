@@ -141,13 +141,15 @@ export const ProfileSurface: React.FC = () => {
             .map((p) => p[0]?.toUpperCase() || '')
             .join('') || 'EQ';
         return {
-          id: entry.id,
+          id: entry.id || `${entry.tag}-${entry.rank}`,
           name: entry.displayName,
           tag: entry.tag,
           rating: entry.rating,
           xp: entry.xp,
           initials,
-          isUser: entry.isCurrentUser || cloudUser?.id === entry.id,
+          isUser:
+            entry.isCurrentUser ||
+            (cloudUser != null && entry.tag === cloudUser.tag),
           verified: entry.verified,
           games: entry.games,
         };
@@ -179,6 +181,16 @@ export const ProfileSurface: React.FC = () => {
   const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 1024 * 1024) {
+      pushToast(
+        es
+          ? 'El archivo de respaldo supera el límite de 1 MB'
+          : 'Backup file exceeds the 1 MB size limit',
+        'error',
+      );
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const ok = importBackup(String(reader.result || ''));
@@ -234,7 +246,7 @@ export const ProfileSurface: React.FC = () => {
         </button>
       </div>
 
-      {/* Top Row: Score Ring Hero + Weekly League Podium (Directly inspired by Visual Reference 1!) */}
+      {/* Top Row: Score Ring Hero + Weekly League Podium */}
       <div className="eq-grid-12">
         {/* Left: Circular Score Ring + Record */}
         <div

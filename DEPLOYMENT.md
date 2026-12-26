@@ -19,7 +19,7 @@ ELOQUEST is engineered as **offline-first with optional cloud capabilities**:
 npx wrangler login
 npx wrangler d1 create eloquest-db
 ```
-Copy the returned `database_id` into [`wrangler.jsonc`](./wrangler.jsonc) under `d1_databases[0].database_id`, then apply the migration:
+Copy the returned `database_id` into [`wrangler.jsonc`](./wrangler.jsonc) under `d1_databases[0].database_id`, then apply all D1 migrations (`0001_initial.sql`, `0002_session_version.sql`):
 ```bash
 npm run db:migrate:remote
 ```
@@ -30,15 +30,15 @@ npm run db:migrate:remote
    - `https://eloquest.hasielhassan.com`
    - `http://localhost:5173` (optional for local dev)
    - `http://localhost:8787` (optional for local dev)
-3. On the **OAuth consent screen**, set:
+3. Set your public `GOOGLE_CLIENT_ID` under `vars` in [`wrangler.jsonc`](./wrangler.jsonc).
+4. On the **OAuth consent screen**, set:
    - **Application home page**: `https://eloquest.hasielhassan.com`
    - **Privacy policy link**: `https://eloquest.hasielhassan.com/privacy`
    - **Terms of service link**: `https://eloquest.hasielhassan.com/terms`
 
-### 3. Set Cloudflare Worker Variables & Secrets
-Generate two 32-byte random secrets (`openssl rand -hex 32`) for session signing and one-way identity hashing, plus your public `GOOGLE_CLIENT_ID`:
+### 3. Set Cloudflare Worker Secrets
+Generate two 32-byte random secrets (`openssl rand -hex 32`) for session signing and one-way identity hashing (`GOOGLE_CLIENT_ID` is configured as a public `var` in `wrangler.jsonc`):
 ```bash
-npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put SESSION_SECRET
 npx wrangler secret put IDENTITY_PEPPER
 ```
@@ -57,7 +57,7 @@ Then attach your custom domain `eloquest.hasielhassan.com` in **Cloudflare Dashb
    ```bash
    cp .dev.vars.example .dev.vars
    ```
-2. Apply D1 migrations locally:
+2. Apply D1 migrations locally (`0001_initial.sql`, `0002_session_version.sql`):
    ```bash
    npm run db:migrate:local
    ```
@@ -73,10 +73,9 @@ Then attach your custom domain `eloquest.hasielhassan.com` in **Cloudflare Dashb
 ## Verification & Utility Commands
 
 ```bash
-npm test                 # Run Vitest unit suite (ChessRules, UCI, CAT, Worker crypto, check-in validation, legal)
+npm test                 # Run Vitest unit suite (ChessRules, UCI, CAT, Persistence, Worker crypto, validation, legal)
 npm run lint             # Run Oxlint
 npm run cf:types         # Regenerate Cloudflare binding types (worker-configuration.d.ts)
 npm run typecheck:worker # Strict TypeScript check on Worker & MatchRoom Durable Object
 npm run build            # Build root-domain PWA into dist/
-npm run build:gh-subpath # Build static offline-only subpath PWA (GitHub Pages fallback)
 ```

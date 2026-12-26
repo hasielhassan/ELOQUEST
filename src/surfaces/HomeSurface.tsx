@@ -46,7 +46,7 @@ export const HomeSurface: React.FC = () => {
     <div className="eq-stack-lg eq-animate-in">
       <PwaInstallBanner />
 
-      {/* Editorial Welcome Header (Visual Reference 2) */}
+      {/* Editorial Welcome Header */}
       <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div>
           <div className="eq-row" style={{ gap: 10, alignItems: 'baseline' }}>
@@ -73,7 +73,7 @@ export const HomeSurface: React.FC = () => {
         </button>
       </div>
 
-      {/* Top Editorial Bento Row (Directly honoring Visual Reference 2 & 3) */}
+      {/* Top Editorial Bento Row */}
       <div className="eq-grid-12">
         {/* Left: Signature Forest Editorial Hero Showcase */}
         <div className="eq-col-7 eq-card eq-card--forest" style={{ padding: 0 }}>
@@ -142,7 +142,7 @@ export const HomeSurface: React.FC = () => {
 
         {/* Right: Quick Action Editorial Tiles (Everyday Task + Stockfish AI + Puzzle Rush) */}
         <div className="eq-col-5 eq-stack">
-          {/* Everyday Task Card (inspired by Reference 2's star-rated green tile) */}
+          {/* Daily Missions Card */}
           <div className="eq-card eq-stack-sm">
             <div className="eq-row-between">
               <h3 style={{ fontSize: '1.02rem' }}>{t(user.locale, 'dailyMissions')}</h3>
@@ -367,7 +367,7 @@ export const HomeSurface: React.FC = () => {
             </div>
           )}
 
-          {/* League Preview Card (matching Reference 2's Rank card) */}
+          {/* League Preview Card */}
           <div className="eq-card eq-stack-sm">
             <div className="eq-row-between">
               <div className="eq-row" style={{ gap: 8 }}>
