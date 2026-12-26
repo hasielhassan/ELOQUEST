@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a bug in the chess app, Stockfish engine, PWA behavior, or Cloudflare Worker API.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug in ELOQUEST. Do not report security vulnerabilities here; submit them privately via [GitHub Security Advisories](https://github.com/hasielhassan/ELOQUEST/security/advisories/new).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      description: Select the part of ELOQUEST where the issue occurs.
+      options:
+        - Chessboard or piece controls
+        - Stockfish 19 WASM engine or Analysis Lab
+        - Academy, drills, placement, or spaced repetition
+        - Online PvP multiplayer room
+        - Cloud sign-in or leaderboards
+        - Mobile layout or PWA install / offline mode
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and concisely.
+      placeholder: When dragging a pawn on mobile Safari, the piece snaps back to its origin square.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps needed to trigger the issue.
+      placeholder: |
+        1. Open /arena
+        2. Start a game against a 1200 Elo bot
+        3. Drag e2 to e4 on touch input
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Explain what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, device, and network mode
+      description: Include OS, browser version, installed PWA vs. browser tab, and online vs. offline state.
+      placeholder: iOS 18 Safari (installed PWA), offline mode
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots, FEN/PGN, or console logs
+      description: Paste any relevant screenshots, Forsyth-Edwards Notation (FEN), Portable Game Notation (PGN), or console errors.

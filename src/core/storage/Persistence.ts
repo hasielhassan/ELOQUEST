@@ -19,7 +19,7 @@ const CURRENT_VERSION = 2;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_LOCALES: readonly Locale[] = ['en', 'es'];
-const ALLOWED_APP_THEMES: readonly AppTheme[] = ['light', 'dark'];
+const ALLOWED_APP_THEMES: readonly AppTheme[] = ['light', 'dark', 'system'];
 const ALLOWED_BOARD_THEMES: readonly BoardThemeId[] = ['forest', 'walnut', 'slate', 'obsidian'];
 const ALLOWED_METHODOLOGIES: readonly MethodologyId[] = [
   'tactical',

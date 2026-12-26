@@ -17,10 +17,11 @@ export interface OpenSourceLicenseEntry {
   name: string;
   license: string;
   url: string;
+  linkLabel?: Record<Locale, string>;
   notes: Record<Locale, string>;
 }
 
-export const LEGAL_EFFECTIVE_DATE = '2026-12-22';
+export const LEGAL_EFFECTIVE_DATE = '2026-12-26';
 
 export function getPrivacyPolicy(
   locale: Locale,
@@ -28,49 +29,49 @@ export function getPrivacyPolicy(
 ): LegalDocument {
   if (locale === 'es') {
     return {
-      title: 'Política de Privacidad — ELOQUEST',
+      title: 'Política de privacidad: ELOQUEST',
       effectiveDate: LEGAL_EFFECTIVE_DATE,
       subtitle:
-        'Diseñada bajo minimización estricta de datos: 100% utilizable offline sin cuenta, y cero correos electrónicos o nombres reales almacenados en la nube.',
+        'Diseñada bajo minimización estricta de datos: utilizable sin conexión y sin cuenta, y sin almacenar correos electrónicos ni nombres reales en la nube.',
       sections: [
         {
-          heading: '1. Modo Local por Defecto (Sin Cuenta)',
+          heading: '1. Modo local por defecto (sin cuenta)',
           paragraphs: [
-            'ELOQUEST funciona completamente en tu navegador por defecto. Tu historial de partidas, tarjetas de repetición espaciada (SM-2), estadísticas, preferencias y copias de seguridad JSON se guardan únicamente en el almacenamiento local de tu dispositivo (localStorage) y en la caché offline de la PWA.',
-            'No utilizamos cookies de publicidad, píxeles de seguimiento ni analítica de terceros. Las tipografías se sirven directamente desde nuestra propia aplicación sin solicitudes externas.',
+            'ELOQUEST funciona en tu navegador por defecto. Tu historial de partidas, tarjetas de repetición espaciada (SM-2), estadísticas, preferencias y copias de seguridad JSON se guardan en el almacenamiento local de tu dispositivo (localStorage) y en la caché sin conexión de la aplicación web progresiva (PWA).',
+            'No utilizamos cookies de publicidad, píxeles de seguimiento ni analítica de terceros. Las tipografías se sirven desde la propia aplicación sin solicitudes externas.',
           ],
         },
         {
-          heading: '2. Cuenta en la Nube Opcional (Inicio de Sesión con Google)',
+          heading: '2. Cuenta en la nube opcional (Inicio de sesión con Google)',
           paragraphs: [
-            'Si decides vincular opcionalmente tu perfil con Google para reservar tu identidad, unirte al ranking global o jugar partidas PvP clasificatorias, cargamos el botón oficial de Google Identity Services bajo demanda únicamente cuando haces clic en Iniciar sesión (los usuarios locales/offline nunca contactan a Google).',
-            'Nuestro servidor (Cloudflare Worker) verifica criptográficamente la firma RS256 del token de Google con las claves públicas de Google y descarta inmediatamente en memoria cualquier correo electrónico, nombre real o foto de perfil. En nuestra base de datos (Cloudflare D1) almacenamos exclusivamente:',
+            'Si eliges vincular tu perfil con Google para reservar tu identidad, participar en el ranking global o jugar partidas jugador contra jugador (PvP) clasificatorias, cargamos Google Identity Services bajo demanda solo cuando pulsas Iniciar sesión. Los jugadores locales nunca contactan a Google.',
+            'Nuestro servidor (Cloudflare Worker) verifica la firma criptográfica RS256 del token de Google con las claves públicas JWKS de Google y descarta de inmediato en memoria cualquier correo electrónico, nombre real o foto de perfil. En nuestra base de datos (Cloudflare D1) almacenamos únicamente:',
           ],
           bullets: [
             'Un identificador interno aleatorio (UUID) y un hash criptográfico unidireccional (HMAC-SHA256 con clave secreta) de tu identificador de Google.',
-            'Tu apodo público elegido (Display Name) y una insignia numérica única (por ejemplo, #4829) para diferenciar nombres duplicados. Te recomendamos no usar tu nombre real.',
-            'Tus estadísticas públicas de ajedrez: ELO de entrenamiento, ELO PvP verificado, XP semanal, victorias/tablas/derrotas y resumen de partidas PvP en línea.',
-            'Una única cookie estrictamente necesaria (HttpOnly, Secure, SameSite=Lax) para mantener tu sesión iniciada.',
+            'Tu apodo público elegido y una insignia numérica única (por ejemplo, #4829) para diferenciar apodos repetidos. Te recomendamos no usar tu nombre real.',
+            'Tus estadísticas públicas de ajedrez: Elo de entrenamiento, Elo PvP verificado, experiencia semanal (XP), victorias, tablas, derrotas y resúmenes de partidas PvP en línea.',
+            'Una sola cookie estrictamente necesaria (HttpOnly, Secure, SameSite=Strict) para mantener tu sesión iniciada.',
           ],
         },
         {
-          heading: '3. Partidas Multijugador en Tiempo Real',
+          heading: '3. Partidas multijugador en tiempo real',
           paragraphs: [
-            'Las partidas en línea entre amigos se coordinan mediante Cloudflare Durable Objects a través de WebSockets cifrados (WSS). Tu dirección IP nunca se expone al oponente. Las salas inactivas se eliminan automáticamente una vez concluida la partida.',
+            'Las partidas en línea entre amigos se coordinan mediante Cloudflare Durable Objects a través de WebSockets cifrados (WSS). Tu dirección IP nunca se expone al oponente. Las salas inactivas se eliminan automáticamente al terminar la partida.',
           ],
         },
         {
-          heading: '4. Proveedores de Infraestructura',
+          heading: '4. Proveedores de infraestructura',
           paragraphs: [
-            'Utilizamos Cloudflare (Workers, D1 y Durable Objects) para alojar la aplicación y procesar solicitudes de red (lo que implica el procesamiento transitorio de direcciones IP en el borde para seguridad y mitigación DDoS) y Google LLC únicamente cuando eliges iniciar sesión con Google.',
+            'Utilizamos Cloudflare (Workers, D1 y Durable Objects) para alojar la aplicación y enrutar solicitudes de red, lo que implica el procesamiento transitorio de direcciones IP en el borde para seguridad y protección frente a ataques DDoS. Google LLC procesa la autenticación solo cuando eliges iniciar sesión con Google.',
           ],
         },
         {
-          heading: '5. Retención, Eliminación en 1 Clic y Derechos',
+          heading: '5. Retención, eliminación en un clic y derechos',
           paragraphs: [
-            'Puedes eliminar permanentemente tu cuenta en la nube en cualquier momento con un solo clic desde Perfil → Ajustes → Eliminar Cuenta en la Nube. Esto borra inmediatamente tu perfil y hash de identidad de Cloudflare D1 y cierra tu sesión.',
+            'Puedes eliminar permanentemente tu cuenta en la nube en cualquier momento desde Perfil → Ajustes → Eliminar cuenta en la nube. Esta acción borra de inmediato tu perfil y el hash de identidad de Cloudflare D1 y cierra tu sesión sin borrar tu progreso local.',
             'Además, las cuentas en la nube inactivas durante más de 18 meses se purgan automáticamente mediante una tarea programada semanal.',
-            `Este servicio está dirigido a usuarios mayores de 13 años (o la edad mínima aplicable en tu jurisdicción). Para solicitudes de privacidad o preguntas, escríbenos a ${contactEmail}.`,
+            `Este servicio está dirigido a usuarios mayores de 13 años (o la edad mínima de consentimiento digital en tu jurisdicción). Para solicitudes o preguntas de privacidad, escribe a ${contactEmail}.`,
           ],
         },
       ],
@@ -78,49 +79,49 @@ export function getPrivacyPolicy(
   }
 
   return {
-    title: 'Privacy Policy — ELOQUEST',
+    title: 'Privacy Policy: ELOQUEST',
     effectiveDate: LEGAL_EFFECTIVE_DATE,
     subtitle:
-      'Built on strict data minimization: 100% usable offline with no account required, and zero email addresses or real names stored in our cloud database.',
+      'Built on strict data minimization: usable offline with no account required, and zero email addresses or real names stored in the cloud database.',
     sections: [
       {
-        heading: '1. Local-First by Default (No Account Required)',
+        heading: '1. Local-first mode by default (no account required)',
         paragraphs: [
-          'ELOQUEST runs locally in your browser by default. Your local game archive, SM-2 spaced repetition cards, training stats, preferences, and JSON backups stay on your device via localStorage and the PWA offline cache.',
-          'We do not use advertising cookies, cross-site trackers, or third-party analytics. All fonts are self-hosted directly with the application.',
+          'ELOQUEST runs locally in your browser by default. Your game archive, SuperMemo 2 (SM-2) spaced repetition cards, training stats, preferences, and JSON backups remain on your device via localStorage and the Progressive Web App (PWA) offline cache.',
+          'We do not use advertising cookies, cross-site trackers, or third-party analytics. All fonts are self-hosted with the application.',
         ],
       },
       {
-        heading: '2. Optional Cloud Account (Google Sign-In)',
+        heading: '2. Optional cloud account (Google Sign-In)',
         paragraphs: [
-          'If you optionally choose to sign in with Google to reserve your player identity, check in to the global leaderboard, or play rated online PvP matches, Google Identity Services is loaded on demand only when you click Sign In (local/offline players never contact Google).',
-          'Our Cloudflare Worker cryptographically verifies Google’s RS256 ID token against Google’s public JWKS keys and immediately discards any email address, real name, or avatar photo in memory. In our database (Cloudflare D1), we store strictly:',
+          'If you choose to sign in with Google to reserve your player identity, join the global leaderboard, or play rated online player-versus-player (PvP) matches, Google Identity Services loads on demand only when you select Sign in. Local and offline players never contact Google.',
+          'Our Cloudflare Worker verifies Google RS256 ID tokens against Google public JSON Web Key Sets (JWKS) and discards any email address, real name, or avatar photo immediately in memory. In Cloudflare D1, we store strictly:',
         ],
         bullets: [
           'A random internal UUID and a one-way keyed cryptographic hash (HMAC-SHA256) of your Google subject identifier.',
-          'Your chosen public display name and a unique numeric discriminator badge (e.g., #4829) so duplicate display names are clearly distinguished. Please choose a nickname rather than your real name.',
-          'Your public chess stats: training Elo, server-verified PvP Elo, weekly XP, win/draw/loss counts, and compact verified PvP match summaries.',
-          'A single strictly-necessary authentication cookie (HttpOnly, Secure, SameSite=Lax) set only after you explicitly sign in.',
+          'Your chosen public display name and a unique numeric discriminator badge (for example, #4829) so duplicate display names stay distinct. Choose a nickname rather than your real name.',
+          'Your public chess stats: training Elo, server-verified PvP Elo, weekly experience points (XP), win, draw, and loss counts, and compact verified PvP match summaries.',
+          'A single strictly necessary authentication cookie (HttpOnly, Secure, SameSite=Strict) set only after you sign in.',
         ],
       },
       {
-        heading: '3. Real-Time Online Multiplayer',
+        heading: '3. Real-time online multiplayer',
         paragraphs: [
-          'Online matches are coordinated through encrypted WebSockets on Cloudflare Durable Objects. Unlike direct peer-to-peer WebRTC, your IP address is never shared with your opponent. Temporary match room state expires automatically after play.',
+          'Online matches coordinate through encrypted WebSockets (WSS) on Cloudflare Durable Objects. Unlike direct peer-to-peer WebRTC, your IP address is never exposed to your opponent. Temporary match room state expires automatically after play.',
         ],
       },
       {
-        heading: '4. Infrastructure Sub-Processors',
+        heading: '4. Infrastructure sub-processors',
         paragraphs: [
-          'ELOQUEST is hosted on Cloudflare (Workers, D1, and Durable Objects), which transiently processes network metadata such as IP addresses at the edge for routing and DDoS protection. Google LLC processes authentication only when you explicitly click Sign in with Google.',
+          'ELOQUEST is hosted on Cloudflare (Workers, D1, and Durable Objects), which transiently processes network metadata such as IP addresses at the edge for routing and DDoS mitigation. Google LLC processes authentication only when you select Sign in with Google.',
         ],
       },
       {
-        heading: '5. Data Retention, 1-Click Deletion & Your Rights',
+        heading: '5. Data retention, one-click deletion, and your rights',
         paragraphs: [
-          'You can permanently delete your cloud account at any time in 1 click from Profile → Cloud Identity → Delete Cloud Account. Deletion immediately erases your player record and hashed OAuth link from Cloudflare D1 and clears your session cookie without erasing your local device progress.',
-          'Inactive cloud accounts with no activity for 18 months are automatically purged by a weekly cleanup job.',
-          `ELOQUEST is not directed to children under 13 (or the minimum digital consent age in your region). For any privacy questions or data requests, contact ${contactEmail}.`,
+          'You can permanently delete your cloud account at any time in one click from Profile → Settings → Delete cloud account. Deletion erases your player record and hashed OAuth link from Cloudflare D1 and clears your session cookie while keeping your local device progress intact.',
+          'Cloud accounts with no activity for 18 months are purged automatically by a weekly cleanup job.',
+          `ELOQUEST is not directed to children under 13 (or the minimum digital consent age in your region). For privacy questions or data requests, contact ${contactEmail}.`,
         ],
       },
     ],
@@ -133,39 +134,39 @@ export function getTermsOfService(
 ): LegalDocument {
   if (locale === 'es') {
     return {
-      title: 'Términos de Servicio — ELOQUEST',
+      title: 'Términos de servicio: ELOQUEST',
       effectiveDate: LEGAL_EFFECTIVE_DATE,
       subtitle:
-        'Reglas simples y claras para el uso de la academia local y las funciones opcionales en la nube y multijugador.',
+        'Condiciones claras para usar la academia de ajedrez sin conexión y las funciones opcionales en la nube y multijugador.',
       sections: [
         {
-          heading: '1. Servicio "Tal Cual" y Disponibilidad',
+          heading: '1. Servicio tal cual y disponibilidad',
           paragraphs: [
-            'ELOQUEST es un proyecto web de entrenamiento de ajedrez ofrecido de forma gratuita y "tal cual" (as-is), sin garantías de disponibilidad ininterrumpida para los servicios opcionales en la nube (rankings y salas multijugador). Las funciones offline permanecen disponibles en tu dispositivo incluso si los servicios en la nube están en pausa.',
+            'ELOQUEST es un proyecto web de entrenamiento de ajedrez ofrecido de forma gratuita y tal cual (as-is), sin garantías de disponibilidad ininterrumpida para los servicios opcionales en la nube (rankings y salas multijugador). Las funciones sin conexión permanecen disponibles en tu dispositivo incluso si los servicios en la nube no están activos.',
           ],
         },
         {
-          heading: '2. Juego Limpio y Conducta',
+          heading: '2. Juego limpio y conducta aceptable',
           paragraphs: [
-            'Al usar nombres públicos, clasificaciones globales o partidas multijugador en línea, aceptas:',
+            'Al usar apodos públicos, clasificaciones globales o partidas multijugador en línea, aceptas:',
           ],
           bullets: [
             'No elegir apodos ofensivos, ilegales ni que suplanten a otras personas.',
             'No usar motores de ajedrez (como Stockfish) ni asistencia externa durante partidas PvP clasificatorias contra otros humanos.',
-            'No automatizar solicitudes, manipular check-ins ni intentar sobrecargar la API o las salas en tiempo real.',
+            'No automatizar solicitudes, manipular registros de progreso ni intentar sobrecargar la API o las salas en tiempo real.',
           ],
         },
         {
-          heading: '3. Moderación y Rankings',
+          heading: '3. Moderación y clasificaciones',
           paragraphs: [
-            'Nos reservamos el derecho de restablecer tablas semanales, invalidar partidas manipuladas o suspender cuentas en la nube que incumplan las normas de juego limpio.',
+            'Nos reservamos el derecho de restablecer tablas semanales, invalidar partidas manipuladas o retirar cuentas en la nube que incumplan las normas de juego limpio.',
           ],
         },
         {
-          heading: '4. Licencias de Código Abierto y Contacto',
+          heading: '4. Licencias de código abierto y contacto',
           paragraphs: [
-            'ELOQUEST integra motores y bibliotecas de código abierto, incluido Stockfish 19 bajo licencia GNU GPLv3 y chess.js bajo licencia BSD-2-Clause. Puedes consultar los créditos completos en la sección Licencias de la aplicación.',
-            `Si tienes dudas sobre estos términos, escríbenos a ${contactEmail}.`,
+            'ELOQUEST integra motores y bibliotecas de código abierto, incluidos Stockfish 19 y Stockfish.js 19 bajo licencia GNU GPLv3, así como chess.js bajo licencia BSD-2-Clause. Puedes consultar los créditos completos en la sección de licencias dentro de la aplicación.',
+            `Si tienes preguntas sobre estos términos, escribe a ${contactEmail}.`,
           ],
         },
       ],
@@ -173,39 +174,39 @@ export function getTermsOfService(
   }
 
   return {
-    title: 'Terms of Service — ELOQUEST',
+    title: 'Terms of Service: ELOQUEST',
     effectiveDate: LEGAL_EFFECTIVE_DATE,
     subtitle:
-      'Plain-English terms covering the offline chess academy and optional cloud leaderboards & real-time multiplayer.',
+      'Clear terms covering the offline chess academy and optional cloud leaderboards and real-time multiplayer.',
     sections: [
       {
-        heading: '1. "As-Is" Service & Availability',
+        heading: '1. As-is service and availability',
         paragraphs: [
-          'ELOQUEST is provided free of charge on an "as-is" and "as-available" basis without uptime warranties for optional cloud features (Google Sign-In, global leaderboards, and online multiplayer rooms). Core offline training features continue to work locally on your device even if cloud services are unavailable.',
+          'ELOQUEST is provided free of charge on an as-is and as-available basis without uptime warranties for optional cloud features (Google Sign-In, global leaderboards, and online multiplayer rooms). Core offline training features continue to work locally on your device even if cloud services are unavailable.',
         ],
       },
       {
-        heading: '2. Fair Play & Acceptable Use',
+        heading: '2. Fair play and acceptable use',
         paragraphs: [
           'When using optional cloud profiles, leaderboards, or online multiplayer, you agree:',
         ],
         bullets: [
           'Not to choose offensive, unlawful, or impersonating display names.',
-          'Not to use chess engines (including Stockfish) or outside assistance during rated human-vs-human PvP matches.',
+          'Not to use chess engines (including Stockfish) or outside assistance during rated human-versus-human PvP matches.',
           'Not to abuse, scrape, or attempt to spoof leaderboard check-ins, ratings, or real-time room APIs.',
         ],
       },
       {
-        heading: '3. Leaderboards & Account Moderation',
+        heading: '3. Leaderboards and account moderation',
         paragraphs: [
-          'We may reset weekly leagues, reject anomalous check-in submissions, or remove cloud accounts that violate fair-play rules. You may delete your cloud account at any time from your Profile settings.',
+          'We may reset weekly leagues, reject anomalous check-in submissions, or remove cloud accounts that violate fair-play rules. You can delete your cloud account at any time from Profile settings.',
         ],
       },
       {
-        heading: '4. Open-Source Software & Contact',
+        heading: '4. Open-source software and contact',
         paragraphs: [
-          'ELOQUEST incorporates open-source software including Stockfish 19 (GNU GPLv3) and chess.js (BSD-2-Clause). Full license attributions are available inside the app under Settings → Legal & Open Source.',
-          `Questions about these terms can be directed to ${contactEmail}.`,
+          'ELOQUEST incorporates open-source software including Stockfish 19 and Stockfish.js 19 (GNU GPLv3) and chess.js (BSD-2-Clause). Full license attributions are available inside the app under Profile → Settings → Legal and open source.',
+          `Send questions about these terms to ${contactEmail}.`,
         ],
       },
     ],
@@ -214,29 +215,54 @@ export function getTermsOfService(
 
 export const OPEN_SOURCE_LICENSES: OpenSourceLicenseEntry[] = [
   {
-    name: 'Stockfish 19 (WASM)',
+    name: 'Stockfish 19',
     license: 'GNU GPLv3',
     url: 'https://github.com/official-stockfish/Stockfish',
+    linkLabel: {
+      en: 'View Stockfish source repository',
+      es: 'Ver repositorio fuente de Stockfish',
+    },
     notes: {
-      en: 'UCI chess engine running locally inside a browser Web Worker for AI play and MultiPV analysis. Full GPLv3 source code is publicly available upstream.',
-      es: 'Motor de ajedrez UCI ejecutado localmente en un Web Worker para partidas IA y análisis MultiPV. El código fuente GPLv3 completo está disponible públicamente.',
+      en: 'Open-source UCI chess engine powering local AI opponents and MultiPV game analysis. Full GPLv3 source code is publicly available upstream.',
+      es: 'Motor de ajedrez UCI de código abierto para rivales IA locales y análisis MultiPV. El código fuente GPLv3 completo está disponible públicamente.',
+    },
+  },
+  {
+    name: 'Stockfish.js 19 (WASM by Chess.com, LLC)',
+    license: 'GNU GPLv3',
+    url: 'https://github.com/nmrugg/stockfish.js',
+    linkLabel: {
+      en: 'View Stockfish.js WASM repository',
+      es: 'Ver repositorio de Stockfish.js WASM',
+    },
+    notes: {
+      en: 'WebAssembly and Web Worker build of Stockfish 19 (lite single-threaded) bundled for offline browser execution under GNU GPLv3.',
+      es: 'Compilación WebAssembly y Web Worker de Stockfish 19 (lite de un hilo) incluida para ejecución local sin conexión bajo GNU GPLv3.',
     },
   },
   {
     name: 'chess.js',
     license: 'BSD-2-Clause',
     url: 'https://github.com/jhlywa/chess.js',
+    linkLabel: {
+      en: 'View chess.js repository',
+      es: 'Ver repositorio de chess.js',
+    },
     notes: {
       en: 'FIDE-compliant chess move generation, validation, FEN, and PGN parsing on both client and Durable Object server.',
-      es: 'Generación y validación de jugadas FIDE, FEN y PGN tanto en el cliente como en el servidor Durable Object.',
+      es: 'Generación y validación de jugadas FIDE, FEN y PGN en el cliente y en el servidor Durable Object.',
     },
   },
   {
     name: 'Lucide Icons',
     license: 'ISC',
     url: 'https://lucide.dev',
+    linkLabel: {
+      en: 'Visit Lucide documentation',
+      es: 'Visitar documentación de Lucide',
+    },
     notes: {
-      en: 'Clean open-source SVG iconography used across the interface.',
+      en: 'Open-source SVG iconography used across the interface.',
       es: 'Iconografía SVG de código abierto utilizada en toda la interfaz.',
     },
   },
@@ -244,6 +270,10 @@ export const OPEN_SOURCE_LICENSES: OpenSourceLicenseEntry[] = [
     name: 'Fontsource (DM Sans, Plus Jakarta Sans, JetBrains Mono)',
     license: 'SIL OFL 1.1',
     url: 'https://fontsource.org',
+    linkLabel: {
+      en: 'Visit Fontsource website',
+      es: 'Visitar sitio web de Fontsource',
+    },
     notes: {
       en: 'Self-hosted open-source typography bundled directly with the PWA so zero font requests leave your device.',
       es: 'Tipografías de código abierto autoalojadas directamente en la PWA para evitar solicitudes externas.',

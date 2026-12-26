@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Clock,
   Cpu,
@@ -21,6 +22,7 @@ import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { MoveHistoryPanel } from '../components/MoveHistoryPanel';
 import { OnlineArenaPanel } from '../components/OnlineArenaPanel';
+import { PlayerStrip } from '../components/PlayerStrip';
 import { soundEngine } from '../core/audio/SoundEngine';
 import {
   ChessRules,
@@ -33,7 +35,6 @@ import {
   formatEngineScore,
   scoreToWhiteCp,
 } from '../core/chess/MoveClassifier';
-import { PIECE_UNICODE } from '../core/chess/pieces';
 import { stockfishService } from '../core/engine/StockfishService';
 import { t } from '../core/i18n/translations';
 import type {
@@ -49,7 +50,7 @@ import type {
 } from '../core/storage/types';
 import { buildCoachCommentary } from '../core/training/CoachAdvisor';
 import { calculateEloDelta } from '../core/training/RatingEngine';
-import aiMatchImg from '../assets/ai-match.jpg';
+import aiMatchImg from '../assets/ai-match.webp';
 import { Modal } from '../design-system/components/Modal';
 import { PUZZLE_BANK } from '../data/puzzles';
 import { useApp } from '../state/AppContext';
@@ -97,6 +98,7 @@ export const ArenaSurface: React.FC = () => {
   const {
     user,
     engineStatus,
+    ensureEngineReady,
     arenaIntent,
     clearArenaIntent,
     pushToast,
@@ -108,6 +110,7 @@ export const ArenaSurface: React.FC = () => {
   } = useApp();
 
   const es = user.locale === 'es';
+  const labImportId = useId();
 
   // Top-level Arena mode
   const [activeTab, setActiveTab] = useState<ArenaTab>('play');
@@ -121,6 +124,7 @@ export const ArenaSurface: React.FC = () => {
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('w');
   const [coachEnabled, setCoachEnabled] = useState<boolean>(true);
   const [autoFlipFriend, setAutoFlipFriend] = useState<boolean>(false);
+  const [confirmMatchAction, setConfirmMatchAction] = useState<'resign' | 'new_game' | null>(null);
 
   // Active game refs/state
   const rulesRef = useRef<ChessRules>(new ChessRules());
@@ -178,6 +182,7 @@ export const ArenaSurface: React.FC = () => {
 
   // ==================== STOCKFISH LAB (ANALYSIS) STATE ====================
   const labRulesRef = useRef<ChessRules>(new ChessRules());
+  const labReqIdRef = useRef<number>(0);
   const [labFen, setLabFen] = useState<string>(STARTING_FEN);
   const [labOrientation, setLabOrientation] = useState<PieceColor>('w');
   const [labMoves, setLabMoves] = useState<AnalyzedMoveRecord[]>([]);
@@ -185,6 +190,7 @@ export const ArenaSurface: React.FC = () => {
   const [labLines, setLabLines] = useState<EngineLine[]>([]);
   const [labDepth, setLabDepth] = useState<number>(0);
   const [labBusy, setLabBusy] = useState<boolean>(false);
+  const [labError, setLabError] = useState<string | null>(null);
   const [labImportText, setLabImportText] = useState<string>('');
   const [labImportOpen, setLabImportOpen] = useState<boolean>(false);
 
@@ -195,28 +201,58 @@ export const ArenaSurface: React.FC = () => {
   };
 
   // ==================== STOCKFISH LAB ENGINE RUNNER ====================
-  const runLabAnalysis = useCallback(async (targetFen: string) => {
-    setLabBusy(true);
-    setLabLines([]);
-    setLabDepth(0);
-    try {
-      const res = await stockfishService.analyze({
-        fen: targetFen,
-        depth: 14,
-        multiPV: 3,
-        onUpdate: (lines, depth) => {
-          setLabLines(lines);
-          setLabDepth(depth);
-        },
-      });
-      setLabLines(res.lines);
-      setLabDepth(res.depth);
-    } catch {
-      // ignore cancelled/offline errors
-    } finally {
-      setLabBusy(false);
-    }
-  }, []);
+  const runLabAnalysis = useCallback(
+    async (targetFen: string) => {
+      const reqId = ++labReqIdRef.current;
+      setLabBusy(true);
+      setLabError(null);
+      setLabLines([]);
+      setLabDepth(0);
+
+      const posStatus = new ChessRules(targetFen).getStatus();
+      if (posStatus.over) {
+        if (labReqIdRef.current === reqId) {
+          setLabBusy(false);
+        }
+        return;
+      }
+
+      try {
+        await ensureEngineReady();
+        if (labReqIdRef.current !== reqId) return;
+
+        const res = await stockfishService.analyze({
+          fen: targetFen,
+          depth: 14,
+          multiPV: 3,
+          onUpdate: (lines, depth) => {
+            if (labReqIdRef.current !== reqId) return;
+            setLabLines(lines);
+            setLabDepth(depth);
+          },
+        });
+        if (labReqIdRef.current !== reqId) return;
+
+        setLabLines(res.lines);
+        setLabDepth(res.depth);
+        if (res.lines.length === 0) {
+          setLabError(t(user.locale, 'arenaEngineErrorBody'));
+        }
+      } catch (err) {
+        if (labReqIdRef.current !== reqId) return;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : t(user.locale, 'arenaEngineErrorBody');
+        setLabError(message);
+      } finally {
+        if (labReqIdRef.current === reqId) {
+          setLabBusy(false);
+        }
+      }
+    },
+    [ensureEngineReady, user.locale],
+  );
 
   const loadPgnIntoLab = useCallback(
     (pgn: string) => {
@@ -421,7 +457,7 @@ export const ArenaSurface: React.FC = () => {
       forcedTermination ??
       (status.type === 'checkmate'
         ? es
-          ? 'Jaque Mate'
+          ? 'Jaque mate'
           : 'Checkmate'
         : status.type === 'stalemate'
           ? es
@@ -429,12 +465,12 @@ export const ArenaSurface: React.FC = () => {
             : 'Stalemate'
           : status.type === 'threefold'
             ? es
-              ? 'Triple Repetición'
-              : 'Threefold Repetition'
+              ? 'Triple repetición'
+              : 'Threefold repetition'
             : status.type === 'insufficient'
               ? es
-                ? 'Material Insuficiente'
-                : 'Insufficient Material'
+                ? 'Material insuficiente'
+                : 'Insufficient material'
               : es
                 ? 'Tablas'
                 : 'Draw');
@@ -449,8 +485,8 @@ export const ArenaSurface: React.FC = () => {
         playMode === 'ai'
           ? `Stockfish 19 (${es ? botPreset.labelEs : botPreset.labelEn})`
           : es
-            ? 'Amigo (Local)'
-            : 'Local Friend',
+            ? 'Amigo (local)'
+            : 'Local friend',
       opponentElo: playMode === 'ai' ? botPreset.elo : user.elo,
       timeControlLabel: timeControl.label,
       result,
@@ -482,7 +518,7 @@ export const ArenaSurface: React.FC = () => {
     finalizeGame(
       { over: true, type: 'checkmate', winner },
       moves,
-      es ? 'Tiempo Agotado' : 'Time Out',
+      es ? 'Tiempo agotado' : 'Time out',
     );
   };
 
@@ -490,6 +526,9 @@ export const ArenaSurface: React.FC = () => {
     if (!matchActiveRef.current) return;
     setAiThinking(true);
     try {
+      await ensureEngineReady();
+      if (!matchActiveRef.current) return;
+
       const currentFen = rulesRef.current.fen();
       const res = await stockfishService.getBotMove(currentFen, botPreset.elo);
       if (!matchActiveRef.current) return;
@@ -564,10 +603,12 @@ export const ArenaSurface: React.FC = () => {
   };
 
   const startMatch = () => {
+    void ensureEngineReady();
     stockfishService.newGame();
     rulesRef.current = new ChessRules();
     gameSavedRef.current = false;
     matchActiveRef.current = true;
+    setConfirmMatchAction(null);
 
     const chosenColor: PieceColor =
       playMode === 'friend'
@@ -595,11 +636,11 @@ export const ArenaSurface: React.FC = () => {
       body:
         playMode === 'ai'
           ? es
-            ? `Juegas con ${chosenColor === 'w' ? 'Blancas' : 'Negras'} contra Stockfish 19 (${botPreset.elo} ELO). ¡Domina el centro!`
-            : `You play ${chosenColor === 'w' ? 'White' : 'Black'} vs Stockfish 19 (${botPreset.elo} ELO). Control the center!`
+            ? `Juegas con ${chosenColor === 'w' ? 'blancas' : 'negras'} contra Stockfish 19 (${botPreset.elo} Elo). Controla el centro.`
+            : `You play ${chosenColor === 'w' ? 'White' : 'Black'} vs. Stockfish 19 (${botPreset.elo} Elo). Control the center.`
           : es
-            ? 'Partida local contra un amigo. Las Blancas mueven primero.'
-            : 'Local Pass & Play match started. White moves first.',
+            ? 'Partida local contra un amigo. Mueven las blancas primero.'
+            : 'Local pass and play match started. White moves first.',
     });
 
     setInMatch(true);
@@ -658,6 +699,7 @@ export const ArenaSurface: React.FC = () => {
     let classification = undefined;
     if (coachEnabled && !status.over) {
       try {
+        await ensureEngineReady();
         const evalRes = await stockfishService.analyze({
           fen: afterFen,
           depth: 9,
@@ -697,7 +739,7 @@ export const ArenaSurface: React.FC = () => {
         setEvalScore(scoreAfter);
         prevEvalRef.current = { score: scoreAfter, bestMove: evalRes.bestMove };
       } catch {
-        // Keep playing seamlessly even if worker busy
+        // Keep playing seamlessly if evaluation is interrupted
       }
     }
 
@@ -733,10 +775,11 @@ export const ArenaSurface: React.FC = () => {
   const handleCoachHint = async () => {
     if (aiThinking || gameOverModal) return;
     setCoachMsg({
-      title: 'Stockfish 19',
-      body: es ? 'Calculando mejor línea…' : 'Calculating best continuation…',
+      title: t(user.locale, 'arenaHint'),
+      body: es ? 'Calculando la mejor continuación con Stockfish 19…' : 'Calculating best continuation with Stockfish 19…',
     });
     try {
+      await ensureEngineReady();
       const res = await stockfishService.analyze({
         fen: rulesRef.current.fen(),
         depth: 12,
@@ -751,18 +794,34 @@ export const ArenaSurface: React.FC = () => {
           {
             from: res.bestMove.slice(0, 2),
             to: res.bestMove.slice(2, 4),
-            color: '#0ea5a4',
+            color: 'var(--eq-brilliant)',
           },
         ]);
         setCoachMsg({
-          title: es ? 'Sugerencia Stockfish 19' : 'Stockfish 19 Hint',
-          body: `${bestSan.join(' ')} (${res.lines[0] ? formatEngineScore(res.lines[0].score) : ''})`,
-          color: '#0ea5a4',
+          title: es ? 'Pista de Stockfish 19' : 'Stockfish 19 hint',
+          body: `${bestSan.join(' ')}${res.lines[0] ? ` (${formatEngineScore(res.lines[0].score)})` : ''}`,
+          color: 'var(--eq-brilliant)',
         });
         soundEngine.play('click');
+      } else {
+        setCoachMsg({
+          title: es ? 'Pista no disponible' : 'Hint unavailable',
+          body: es
+            ? 'Stockfish 19 no devolvió una jugada para esta posición. Espera un instante y vuelve a pulsar Mejor jugada.'
+            : 'Stockfish 19 did not return a move for this position. Wait a moment and select Best move to try again.',
+          color: 'var(--text-warning)',
+        });
       }
     } catch {
-      pushToast(es ? 'Motor ocupado' : 'Engine busy', 'info');
+      const msg = es
+        ? 'Stockfish 19 está terminando un cálculo o iniciando WebAssembly. Espera un segundo y vuelve a pulsar Mejor jugada.'
+        : 'Stockfish 19 is finishing an evaluation or booting WebAssembly. Wait a moment and select Best move to retry.';
+      setCoachMsg({
+        title: es ? 'Pista no disponible ahora' : 'Hint unavailable right now',
+        body: msg,
+        color: 'var(--text-warning)',
+      });
+      pushToast(msg, 'info');
     }
   };
 
@@ -950,7 +1009,7 @@ export const ArenaSurface: React.FC = () => {
 
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
-  const liveTurn = rulesRef.current.turn();
+  const liveTurn: PieceColor = useMemo(() => new ChessRules(fen).turn(), [fen]);
 
   const labBestArrow: BoardArrow[] = useMemo(() => {
     const topMove = labLines[0]?.pv[0];
@@ -958,825 +1017,1090 @@ export const ArenaSurface: React.FC = () => {
     return [{ from: topMove.slice(0, 2), to: topMove.slice(2, 4), color: '#2f855a' }];
   }, [labLines]);
 
+  const labPositionStatus = useMemo(
+    () => new ChessRules(labFen).getStatus(),
+    [labFen],
+  );
+
+  const arenaTabs: Array<{
+    id: ArenaTab;
+    elementId: string;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: 'play',
+      elementId: 'arena-tab-play',
+      label: es ? 'Jugar partida' : 'Play match',
+      icon: <Swords size={15} aria-hidden="true" />,
+    },
+    {
+      id: 'online',
+      elementId: 'arena-tab-online',
+      label: t(user.locale, 'arenaTabOnline'),
+      icon: <Globe size={15} aria-hidden="true" />,
+    },
+    {
+      id: 'rush',
+      elementId: 'arena-tab-rush',
+      label: t(user.locale, 'puzzleRush'),
+      icon: <Flame size={15} aria-hidden="true" />,
+    },
+    {
+      id: 'analysis',
+      elementId: 'arena-tab-analysis',
+      label: t(user.locale, 'analysisLab'),
+      icon: <Microscope size={15} aria-hidden="true" />,
+    },
+  ];
+
+  const activeTabElementId =
+    arenaTabs.find((tab) => tab.id === activeTab)?.elementId ?? 'arena-tab-play';
+
   return (
     <div className="eq-stack-lg eq-animate-in">
-      {/* Sub-mode Pill Navigation */}
-      <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
-        <div className="eq-scroll-pills">
-          <button
-            id="arena-tab-play"
-            type="button"
-            className={`eq-pill ${activeTab === 'play' ? 'eq-pill--active' : ''}`}
-            onClick={() => setActiveTab('play')}
-          >
-            <Swords size={15} />
-            {es ? 'Jugar Partida' : 'Play Match'}
-          </button>
-          <button
-            id="arena-tab-online"
-            type="button"
-            className={`eq-pill ${activeTab === 'online' ? 'eq-pill--active' : ''}`}
-            onClick={() => setActiveTab('online')}
-          >
-            <Globe size={15} />
-            {es ? 'Online Amigo' : 'Online Friend'}
-          </button>
-          <button
-            id="arena-tab-rush"
-            type="button"
-            className={`eq-pill ${activeTab === 'rush' ? 'eq-pill--active' : ''}`}
-            onClick={() => setActiveTab('rush')}
-          >
-            <Flame size={15} />
-            {t(user.locale, 'puzzleRush')}
-          </button>
-          <button
-            id="arena-tab-analysis"
-            type="button"
-            className={`eq-pill ${activeTab === 'analysis' ? 'eq-pill--active' : ''}`}
-            onClick={() => setActiveTab('analysis')}
-          >
-            <Microscope size={15} />
-            {t(user.locale, 'analysisLab')}
-          </button>
+      {/* Arena Header with Semantic H1 and Stockfish Status */}
+      <div className="eq-stack-sm">
+        <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ minWidth: 0 }}>
+            <h1 style={{ fontSize: 'clamp(1.35rem, 2.4vw, 1.75rem)', lineHeight: 1.2 }}>
+              {t(user.locale, 'arenaTitle')}
+            </h1>
+            {!inMatch && !rushRunning && (
+              <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginTop: 4 }}>
+                {t(user.locale, 'arenaSubtitle')}
+              </p>
+            )}
+          </div>
+
+          <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {engineStatus === 'error' ? (
+              <>
+                <span className="eq-badge eq-badge--danger">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  {t(user.locale, 'stockfishError')}
+                </span>
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--outline eq-btn--sm"
+                  onClick={() => {
+                    void ensureEngineReady();
+                    if (activeTab === 'analysis') {
+                      void runLabAnalysis(labFen);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  {t(user.locale, 'engineRetry')}
+                </button>
+              </>
+            ) : (
+              <span className="eq-badge eq-badge--forest">
+                <Cpu size={13} aria-hidden="true" />
+                {engineStatus === 'ready'
+                  ? t(user.locale, 'stockfishReady')
+                  : engineStatus === 'loading'
+                    ? t(user.locale, 'stockfishLoading')
+                    : t(user.locale, 'engineIdle')}
+              </span>
+            )}
+          </div>
         </div>
 
-        <span className="eq-badge eq-badge--forest">
-          <Cpu size={13} />
-          {engineStatus === 'ready'
-            ? t(user.locale, 'stockfishReady')
-            : t(user.locale, 'stockfishLoading')}
-        </span>
+        {/* Sub-mode Pill Tablist */}
+        <div
+          className="eq-scroll-pills"
+          role="tablist"
+          aria-label={t(user.locale, 'arenaTitle')}
+        >
+          {arenaTabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={tab.elementId}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls="arena-tabpanel"
+                className={`eq-pill ${selected ? 'eq-pill--active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                {tab.icon}
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* ==================== TAB 1B: REAL-TIME ONLINE MULTIPLAYER (DURABLE OBJECTS) ==================== */}
-      {activeTab === 'online' && (
-        <OnlineArenaPanel
-          initialRoomCode={pendingOnlineRoom}
-          onReviewPgn={(pgn) => loadPgnIntoLab(pgn)}
-        />
-      )}
+      <div id="arena-tabpanel" role="tabpanel" aria-labelledby={activeTabElementId}>
+        {/* ==================== TAB 1B: REAL-TIME ONLINE MULTIPLAYER (DURABLE OBJECTS) ==================== */}
+        {activeTab === 'online' && (
+          <OnlineArenaPanel
+            initialRoomCode={pendingOnlineRoom}
+            onReviewPgn={(pgn) => loadPgnIntoLab(pgn)}
+          />
+        )}
 
-      {/* ==================== TAB 1: PLAY (CONFIGURATOR OR LIVE MATCH) ==================== */}
-      {activeTab === 'play' && !inMatch && (
-        <div className="eq-grid-12">
-          {/* Editorial Match Configurator */}
-          <div className="eq-col-7 eq-card" style={{ padding: 0, overflow: 'hidden' }}>
-            {/* Top Deep Forest Hero Banner with Robotic Hand & Walnut Board */}
-            <div style={{ position: 'relative', background: 'var(--bg-hero)' }}>
-              <img
-                src={aiMatchImg}
-                alt="Stockfish AI chess match"
-                style={{
-                  width: '100%',
-                  height: 230,
-                  objectFit: 'cover',
-                  display: 'block',
-                }}
-              />
-              <div
-                style={{
-                  position: 'absolute',
-                  top: 16,
-                  left: 18,
-                  right: 18,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
-              >
-                <span
-                  className="eq-badge"
-                  style={{ background: 'rgba(22,41,33,0.75)', color: '#ffffff', backdropFilter: 'blur(6px)' }}
+        {/* ==================== TAB 1: PLAY (CONFIGURATOR OR LIVE MATCH) ==================== */}
+        {activeTab === 'play' && !inMatch && (
+          <div className="eq-grid-12">
+            {/* Editorial Match Configurator */}
+            <div className="eq-col-7 eq-card" style={{ padding: 0, overflow: 'hidden' }}>
+              {/* Top Deep Forest Hero Banner with Robotic Hand & Walnut Board */}
+              <div style={{ position: 'relative', background: 'var(--bg-hero)' }}>
+                <img
+                  src={aiMatchImg}
+                  alt={
+                    es
+                      ? 'Partida de ajedrez contra Stockfish 19 IA en tablero de nogal'
+                      : 'Stockfish 19 AI chess match on a walnut board'
+                  }
+                  width={1344}
+                  height={756}
+                  decoding="async"
+                  loading="lazy"
+                  style={{
+                    width: '100%',
+                    height: 230,
+                    objectFit: 'cover',
+                    display: 'block',
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 14,
+                    left: 14,
+                    right: 14,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
                 >
-                  {playMode === 'ai'
-                    ? t(user.locale, 'playVsAi')
-                    : t(user.locale, 'playVsFriend')}
-                </span>
-                <div className="eq-row" style={{ gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`eq-pill ${playMode === 'ai' ? 'eq-pill--active' : ''}`}
-                    style={{ padding: '6px 12px', fontSize: '0.76rem' }}
-                    onClick={() => setPlayMode('ai')}
+                  <span
+                    className="eq-badge"
+                    style={{
+                      background: 'rgba(22,41,33,0.82)',
+                      color: '#ffffff',
+                      backdropFilter: 'blur(6px)',
+                    }}
                   >
-                    <Cpu size={13} /> Stockfish 19
-                  </button>
-                  <button
-                    type="button"
-                    className={`eq-pill ${playMode === 'friend' ? 'eq-pill--active' : ''}`}
-                    style={{ padding: '6px 12px', fontSize: '0.76rem' }}
-                    onClick={() => setPlayMode('friend')}
-                  >
-                    <Users size={13} /> {es ? 'Amigo' : 'Friend'}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Match Configuration Pills */}
-            <div style={{ padding: 24 }} className="eq-stack">
-              <div className="eq-row" style={{ gap: 8 }}>
-                <Sliders size={18} color="var(--eq-forest-700)" />
-                <h2 style={{ fontSize: '1.2rem' }}>{t(user.locale, 'adjustSetting')}</h2>
-              </div>
-
-              {playMode === 'ai' && (
-                <div>
-                  <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                    {es ? 'Nivel Stockfish 19' : 'Stockfish 19 Strength'}
-                  </div>
-                  <div className="eq-wrap-pills">
-                    {BOT_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`eq-pill ${botPreset.id === preset.id ? 'eq-pill--active' : ''}`}
-                        onClick={() => {
-                          setBotPreset(preset);
-                          soundEngine.play('click');
-                        }}
-                      >
-                        {es ? preset.labelEs : preset.labelEn}
-                        <span className="eq-mono" style={{ opacity: 0.8, fontSize: '0.75rem' }}>
-                          {preset.elo}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                  {es ? 'Control de Tiempo' : 'Time Control'}
-                </div>
-                <div className="eq-wrap-pills">
-                  {TIME_CONTROLS.map((tc) => (
+                    {playMode === 'ai'
+                      ? t(user.locale, 'playVsAi')
+                      : t(user.locale, 'playVsFriend')}
+                  </span>
+                  <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     <button
-                      key={tc.id}
                       type="button"
-                      className={`eq-pill ${timeControl.id === tc.id ? 'eq-pill--active' : ''}`}
-                      onClick={() => {
-                        setTimeControl(tc);
-                        soundEngine.play('click');
-                      }}
+                      aria-pressed={playMode === 'ai'}
+                      className={`eq-pill ${playMode === 'ai' ? 'eq-pill--active' : ''}`}
+                      style={{ padding: '6px 12px', fontSize: '0.76rem' }}
+                      onClick={() => setPlayMode('ai')}
                     >
-                      <Clock size={14} />
-                      {tc.id === '0+0' ? t(user.locale, 'unlimited') : tc.label}
+                      <Cpu size={13} aria-hidden="true" /> Stockfish 19
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      aria-pressed={playMode === 'friend'}
+                      className={`eq-pill ${playMode === 'friend' ? 'eq-pill--active' : ''}`}
+                      style={{ padding: '6px 12px', fontSize: '0.76rem' }}
+                      onClick={() => setPlayMode('friend')}
+                    >
+                      <Users size={13} aria-hidden="true" /> {es ? 'Amigo' : 'Friend'}
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {playMode === 'ai' ? (
-                <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+              {/* Match Configuration Pills */}
+              <div style={{ padding: 24 }} className="eq-stack">
+                <div className="eq-row" style={{ gap: 8 }}>
+                  <Sliders size={18} color="var(--text-accent)" aria-hidden="true" />
+                  <h2 style={{ fontSize: '1.2rem' }}>{t(user.locale, 'adjustSetting')}</h2>
+                </div>
+
+                {playMode === 'ai' && (
                   <div>
                     <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                      {es ? 'Tu Color' : 'Your Side'}
+                      {t(user.locale, 'arenaDifficultyLabel')}
                     </div>
-                    <div className="eq-row" style={{ gap: 8 }}>
-                      {(['w', 'b', 'random'] as const).map((side) => (
+                    <div className="eq-wrap-pills">
+                      {BOT_PRESETS.map((preset) => (
                         <button
-                          key={side}
+                          key={preset.id}
                           type="button"
-                          className={`eq-pill ${sidePref === side ? 'eq-pill--active' : ''}`}
-                          onClick={() => setSidePref(side)}
+                          aria-pressed={botPreset.id === preset.id}
+                          className={`eq-pill ${botPreset.id === preset.id ? 'eq-pill--active' : ''}`}
+                          onClick={() => {
+                            setBotPreset(preset);
+                            soundEngine.play('click');
+                          }}
                         >
-                          {side === 'w'
-                            ? t(user.locale, 'white')
-                            : side === 'b'
-                              ? t(user.locale, 'black')
-                              : t(user.locale, 'random')}
+                          {es ? preset.labelEs : preset.labelEn}
+                          <span className="eq-mono" style={{ opacity: 0.85, fontSize: '0.75rem' }}>
+                            {preset.elo}
+                          </span>
                         </button>
                       ))}
                     </div>
                   </div>
-
-                  <label
-                    className="eq-row"
-                    style={{
-                      fontSize: '0.84rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      paddingTop: 18,
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={coachEnabled}
-                      onChange={(e) => setCoachEnabled(e.target.checked)}
-                    />
-                    {es ? 'Evaluación Coach en vivo' : 'Live Stockfish Coach'}
-                  </label>
-                </div>
-              ) : (
-                <label
-                  className="eq-row"
-                  style={{ fontSize: '0.86rem', fontWeight: 600, cursor: 'pointer' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoFlipFriend}
-                    onChange={(e) => setAutoFlipFriend(e.target.checked)}
-                  />
-                  {es
-                    ? 'Girar tablero automáticamente en cada turno'
-                    : 'Auto-flip board after each turn'}
-                </label>
-              )}
-
-              {/* Deep Forest Bottom CTA Block */}
-              <div className="eq-card eq-card--forest" style={{ padding: 20, marginTop: 6 }}>
-                <p
-                  style={{
-                    fontSize: '0.86rem',
-                    color: 'var(--text-on-hero-muted)',
-                    marginBottom: 14,
-                  }}
-                >
-                  {es
-                    ? 'Domina el ajedrez más rápido con Stockfish 19 WASM ejecutándose directamente en tu navegador, sin servidores ni latencia.'
-                    : 'Master chess faster with Stockfish 19 WASM running directly on your device — zero servers, instant tactical feedback.'}
-                </p>
-                <button
-                  id="arena-start-match-btn"
-                  type="button"
-                  className="eq-btn eq-btn--hero-outline"
-                  onClick={startMatch}
-                >
-                  <span>{t(user.locale, 'playTheGame')}</span>
-                  <ArrowRight size={19} />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Quick Tips & Modes */}
-          <div className="eq-col-5 eq-stack">
-            <div className="eq-card eq-stack-sm">
-              <span className="eq-badge eq-badge--forest" style={{ alignSelf: 'flex-start' }}>
-                STOCKFISH 19 NNUE
-              </span>
-              <h3 style={{ fontSize: '1.15rem' }}>
-                {es ? 'Análisis Profesional en tu Dispositivo' : 'Pro Engine On-Device'}
-              </h3>
-              <ul
-                style={{
-                  margin: 0,
-                  paddingLeft: 18,
-                  fontSize: '0.85rem',
-                  color: 'var(--text-secondary)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 7,
-                }}
-              >
-                <li>
-                  {es
-                    ? 'Clasificación real de jugadas (!!, !, ✓, ?!, ?, ??) basada en pérdida de centipeones.'
-                    : 'Real move classification (!!, !, ✓, ?!, ?, ??) computed from centipawn & win-% delta.'}
-                </li>
-                <li>
-                  {es
-                    ? 'Arrastra piezas o haz clic; selector completo de coronación (D, T, A, C).'
-                    : 'Smooth drag-and-drop or click-to-move with full pawn promotion picker.'}
-                </li>
-                <li>
-                  {es
-                    ? 'Cada partida se guarda automáticamente para revisarla en el Laboratorio Stockfish.'
-                    : 'Every match archives locally so you can re-open and analyze with MultiPV anytime.'}
-                </li>
-              </ul>
-            </div>
-
-            <div className="eq-card eq-card--subtle eq-stack-sm">
-              <h3 style={{ fontSize: '1rem' }}>
-                {es ? '¿Buscas adrenalina rápida?' : 'Want a fast tactical warmup?'}
-              </h3>
-              <p style={{ fontSize: '0.83rem', color: 'var(--text-secondary)' }}>
-                {es
-                  ? `Récord actual en Puzzle Rush: ${user.puzzleRushBest}.`
-                  : `Current Puzzle Rush personal best: ${user.puzzleRushBest}.`}
-              </p>
-              <button
-                type="button"
-                className="eq-btn eq-btn--coral eq-btn--sm"
-                style={{ alignSelf: 'flex-start' }}
-                onClick={() => setActiveTab('rush')}
-              >
-                <Flame size={15} />
-                {t(user.locale, 'puzzleRush')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== ACTIVE LIVE MATCH STAGE ==================== */}
-      {activeTab === 'play' && inMatch && (
-        <div className="eq-grid-12">
-          {/* Board + Player Bars + Golden Clock Pills */}
-          <div className="eq-col-7">
-            <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
-              {/* Mobile Eval Bar */}
-              {coachEnabled && (
-                <div className="eq-board-stage-eval-mobile">
-                  <EvalBar score={evalScore} orientation={orientation} variant="horizontal" />
-                </div>
-              )}
-
-              {/* Top Player Bar */}
-              <PlayerStrip
-                name={
-                  topColor === playerColor
-                    ? user.name
-                    : playMode === 'ai'
-                      ? `Stockfish 19 · ${botPreset.elo}`
-                      : topColor === 'w'
-                        ? t(user.locale, 'white')
-                        : t(user.locale, 'black')
-                }
-                subtitle={
-                  aiThinking && liveTurn === topColor
-                    ? es
-                      ? 'Pensando…'
-                      : 'Thinking…'
-                    : topColor === 'w'
-                      ? t(user.locale, 'white')
-                      : t(user.locale, 'black')
-                }
-                captured={topColor === 'w' ? material.whiteCaptured : material.blackCaptured}
-                advantage={
-                  topColor === 'w'
-                    ? material.whiteAdvantage
-                    : -material.whiteAdvantage
-                }
-                clockSeconds={timeControl.baseSeconds > 0 ? (topColor === 'w' ? whiteSec : blackSec) : null}
-                isTurn={liveTurn === topColor && !gameOverModal}
-              />
-
-              {/* Eval + Board Row */}
-              <div className="eq-board-stage">
-                {coachEnabled && (
-                  <div className="eq-board-stage-eval-desktop">
-                    <EvalBar score={evalScore} orientation={orientation} variant="vertical" />
-                  </div>
                 )}
-                <div style={{ flex: 1 }}>
-                  <ChessBoard
-                    fen={displayedFen}
-                    orientation={orientation}
-                    allowedColor={playMode === 'ai' ? playerColor : 'both'}
-                    interactive={!aiThinking && !gameOverModal && viewPly === moves.length}
-                    boardTheme={user.boardTheme}
-                    showCoordinates={user.showCoordinates}
-                    lastMove={displayedLastMove}
-                    arrows={arrows}
-                    badge={viewPly === moves.length ? badge : null}
-                    onMove={(from, to, promo) => void handleMatchMove(from, to, promo)}
-                  />
-                </div>
-              </div>
 
-              {/* Bottom Player Bar */}
-              <PlayerStrip
-                name={
-                  bottomColor === playerColor
-                    ? user.name
-                    : playMode === 'ai'
-                      ? `Stockfish 19 · ${botPreset.elo}`
-                      : bottomColor === 'w'
-                        ? t(user.locale, 'white')
-                        : t(user.locale, 'black')
-                }
-                subtitle={
-                  bottomColor === playerColor
-                    ? `ELO ${user.elo}`
-                    : bottomColor === 'w'
-                      ? t(user.locale, 'white')
-                      : t(user.locale, 'black')
-                }
-                captured={
-                  bottomColor === 'w' ? material.whiteCaptured : material.blackCaptured
-                }
-                advantage={
-                  bottomColor === 'w'
-                    ? material.whiteAdvantage
-                    : -material.whiteAdvantage
-                }
-                clockSeconds={
-                  timeControl.baseSeconds > 0
-                    ? bottomColor === 'w'
-                      ? whiteSec
-                      : blackSec
-                    : null
-                }
-                isTurn={liveTurn === bottomColor && !gameOverModal}
-              />
-            </div>
-          </div>
-
-          {/* Right Sidebar: Coach Nova + Action Controls + SAN History */}
-          <div className="eq-col-5 eq-stack">
-            <div className="eq-card eq-stack">
-              <div className="eq-row-between">
                 <div>
-                  <div className="eq-display-kicker" style={{ color: 'var(--eq-forest-700)' }}>
-                    COACH NOVA · STOCKFISH 19
+                  <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                    {t(user.locale, 'arenaTimeControlLabel')}
                   </div>
-                  <div style={{ fontWeight: 700, fontSize: '1.02rem', marginTop: 2 }}>
-                    {coachMsg.title}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
-                  <div className="eq-mono" style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--eq-forest-700)' }}>
-                    {playerAccuracies.length > 0 ? `${liveAccuracy}%` : '--%'}
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className="eq-card eq-card--subtle"
-                style={{
-                  padding: 14,
-                  fontSize: '0.88rem',
-                  borderLeft: coachMsg.color ? `4px solid ${coachMsg.color}` : undefined,
-                }}
-              >
-                {coachMsg.body}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
-                <button
-                  type="button"
-                  id="arena-hint-btn"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  disabled={aiThinking || Boolean(gameOverModal)}
-                  onClick={() => void handleCoachHint()}
-                >
-                  <Lightbulb size={15} /> {t(user.locale, 'bestMove')}
-                </button>
-                <button
-                  type="button"
-                  id="arena-undo-btn"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  disabled={aiThinking || moves.length === 0 || Boolean(gameOverModal)}
-                  onClick={handleUndo}
-                >
-                  <Undo2 size={15} /> {t(user.locale, 'undo')}
-                </button>
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-                >
-                  <RefreshCw size={15} /> {t(user.locale, 'flipBoard')}
-                </button>
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--danger eq-btn--sm"
-                  disabled={Boolean(gameOverModal)}
-                  onClick={() =>
-                    finalizeGame(
-                      {
-                        over: true,
-                        type: 'checkmate',
-                        winner: rulesRef.current.turn() === 'w' ? 'b' : 'w',
-                      },
-                      moves,
-                      es ? 'Abandono' : 'Resignation',
-                    )
-                  }
-                >
-                  <Flag size={15} /> {t(user.locale, 'resign')}
-                </button>
-              </div>
-
-              <button
-                type="button"
-                className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
-                onClick={() => {
-                  matchActiveRef.current = false;
-                  setInMatch(false);
-                }}
-              >
-                <Sliders size={14} /> {es ? 'Cambiar ajustes / Nueva partida' : 'Match setup / New game'}
-              </button>
-            </div>
-
-            <MoveHistoryPanel
-              moves={moves}
-              activePly={viewPly}
-              locale={user.locale}
-              onSelectPly={setViewPly}
-              onCopyPgn={() => copyText(rulesRef.current.pgn(), 'PGN')}
-              onCopyFen={() => copyText(displayedFen, 'FEN')}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TAB 2: PUZZLE RUSH ==================== */}
-      {activeTab === 'rush' && !rushRunning && (
-        <div
-          className="eq-card eq-card--forest"
-          style={{ maxWidth: 620, margin: '0 auto', padding: 32, textAlign: 'center' }}
-        >
-          <div className="eq-stack" style={{ alignItems: 'center' }}>
-            <div
-              style={{
-                width: 66,
-                height: 66,
-                borderRadius: 20,
-                background: 'var(--accent-coral)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 10px 24px rgba(240, 146, 125, 0.35)',
-              }}
-            >
-              <Flame size={34} color="#ffffff" />
-            </div>
-            <h2 style={{ fontSize: '1.9rem' }}>PUZZLE RUSH</h2>
-            <p style={{ fontSize: '0.92rem', color: 'var(--text-on-hero-muted)', maxWidth: 420 }}>
-              {es
-                ? 'Resuelve el máximo número de tácticas en 3 minutos con 3 vidas. ¡La dificultad sube con cada acierto!'
-                : 'Solve as many escalating tactical puzzles as you can in 3 minutes with 3 lives.'}
-            </p>
-            <div className="eq-row" style={{ gap: 14 }}>
-              <div
-                style={{
-                  padding: '12px 22px',
-                  borderRadius: 18,
-                  background: 'rgba(255,255,255,0.1)',
-                }}
-              >
-                <div style={{ fontSize: '0.7rem', opacity: 0.78, textTransform: 'uppercase', fontWeight: 700 }}>
-                  {es ? 'Récord' : 'Best Score'}
-                </div>
-                <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--eq-gold-400)' }}>
-                  {user.puzzleRushBest}
-                </div>
-              </div>
-              <div
-                style={{
-                  padding: '12px 22px',
-                  borderRadius: 18,
-                  background: 'rgba(255,255,255,0.1)',
-                }}
-              >
-                <div style={{ fontSize: '0.7rem', opacity: 0.78, textTransform: 'uppercase', fontWeight: 700 }}>
-                  Bonus
-                </div>
-                <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 800 }}>
-                  +20 XP
-                </div>
-              </div>
-            </div>
-            <button
-              id="start-puzzle-rush-btn"
-              type="button"
-              className="eq-btn eq-btn--coral eq-btn--lg"
-              style={{ minWidth: 240, marginTop: 6 }}
-              onClick={startRush}
-            >
-              {es ? 'Iniciar Puzzle Rush' : 'Start Puzzle Rush'} <ArrowRight size={18} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'rush' && rushRunning && rushQueue.length > 0 && (() => {
-        const curP = rushQueue[rushScore % rushQueue.length];
-        const sideToMove = new ChessRules(curP.fen).turn();
-        return (
-          <div className="eq-grid-12">
-            <div className="eq-col-7" style={{ maxWidth: 500, width: '100%', margin: '0 auto' }}>
-              <ChessBoard
-                fen={rushFen}
-                orientation={sideToMove}
-                allowedColor={sideToMove}
-                interactive={!rushLocked}
-                boardTheme={user.boardTheme}
-                showCoordinates={user.showCoordinates}
-                lastMove={rushLastMove}
-                badge={rushBadge}
-                onMove={handleRushMove}
-              />
-            </div>
-
-            <div className="eq-col-5 eq-card eq-stack">
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-                <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
-                  <div className="eq-display-kicker">{es ? 'Tiempo' : 'Time'}</div>
-                  <div className="eq-mono" style={{ fontSize: '1.3rem', fontWeight: 800, color: rushTime <= 20 ? 'var(--eq-blunder)' : 'var(--eq-gold-600)' }}>
-                    {formatClock(rushTime)}
-                  </div>
-                </div>
-                <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
-                  <div className="eq-display-kicker">{es ? 'Racha' : 'Score'}</div>
-                  <div className="eq-mono" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--eq-best)' }}>
-                    {rushScore}
-                  </div>
-                </div>
-                <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
-                  <div className="eq-display-kicker">{es ? 'Vidas' : 'Lives'}</div>
-                  <div className="eq-row" style={{ justifyContent: 'center', gap: 3, marginTop: 4 }}>
-                    {[0, 1, 2].map((i) => (
-                      <Heart
-                        key={i}
-                        size={16}
-                        fill={i < rushLives ? 'var(--eq-blunder)' : 'none'}
-                        color={i < rushLives ? 'var(--eq-blunder)' : 'var(--text-muted)'}
-                      />
+                  <div className="eq-wrap-pills">
+                    {TIME_CONTROLS.map((tc) => (
+                      <button
+                        key={tc.id}
+                        type="button"
+                        aria-pressed={timeControl.id === tc.id}
+                        className={`eq-pill ${timeControl.id === tc.id ? 'eq-pill--active' : ''}`}
+                        onClick={() => {
+                          setTimeControl(tc);
+                          soundEngine.play('click');
+                        }}
+                      >
+                        <Clock size={14} aria-hidden="true" />
+                        {tc.id === '0+0' ? t(user.locale, 'unlimited') : tc.label}
+                      </button>
                     ))}
                   </div>
                 </div>
+
+                {playMode === 'ai' ? (
+                  <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+                    <div>
+                      <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                        {t(user.locale, 'arenaColorLabel')}
+                      </div>
+                      <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        {(['w', 'b', 'random'] as const).map((side) => (
+                          <button
+                            key={side}
+                            type="button"
+                            aria-pressed={sidePref === side}
+                            className={`eq-pill ${sidePref === side ? 'eq-pill--active' : ''}`}
+                            onClick={() => setSidePref(side)}
+                          >
+                            {side === 'w'
+                              ? t(user.locale, 'white')
+                              : side === 'b'
+                                ? t(user.locale, 'black')
+                                : t(user.locale, 'random')}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="eq-switch" style={{ paddingTop: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={coachEnabled}
+                        onChange={(e) => setCoachEnabled(e.target.checked)}
+                      />
+                      <span className="eq-switch-track" aria-hidden="true" />
+                      <span>
+                        {es ? 'Evaluación del entrenador en vivo' : 'Live Stockfish coach'}
+                      </span>
+                    </label>
+                  </div>
+                ) : (
+                  <label className="eq-switch">
+                    <input
+                      type="checkbox"
+                      checked={autoFlipFriend}
+                      onChange={(e) => setAutoFlipFriend(e.target.checked)}
+                    />
+                    <span className="eq-switch-track" aria-hidden="true" />
+                    <span>
+                      {es
+                        ? 'Girar tablero automáticamente en cada turno'
+                        : 'Auto-flip board after each turn'}
+                    </span>
+                  </label>
+                )}
+
+                {/* Deep Forest Bottom CTA Block */}
+                <div className="eq-card eq-card--forest" style={{ padding: 20, marginTop: 6 }}>
+                  <p
+                    style={{
+                      fontSize: '0.86rem',
+                      color: 'var(--text-on-hero-muted)',
+                      marginBottom: 14,
+                    }}
+                  >
+                    {es
+                      ? 'Domina el ajedrez más rápido con Stockfish 19 WebAssembly ejecutándose directamente en tu navegador, sin servidores ni latencia.'
+                      : 'Master chess faster with Stockfish 19 WebAssembly running directly on your device with zero servers and instant tactical feedback.'}
+                  </p>
+                  <button
+                    id="arena-start-match-btn"
+                    type="button"
+                    className="eq-btn eq-btn--hero-outline"
+                    onClick={startMatch}
+                  >
+                    <span>{t(user.locale, 'playTheGame')}</span>
+                    <ArrowRight size={19} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Quick Tips & Modes */}
+            <div className="eq-col-5 eq-stack">
+              <div className="eq-card eq-stack-sm">
+                <span className="eq-badge eq-badge--forest" style={{ alignSelf: 'flex-start' }}>
+                  Stockfish 19 NNUE
+                </span>
+                <h2 style={{ fontSize: '1.15rem' }}>
+                  {es ? 'Análisis profesional en tu dispositivo' : 'Pro engine on-device'}
+                </h2>
+                <ul
+                  style={{
+                    margin: 0,
+                    paddingLeft: 18,
+                    fontSize: '0.85rem',
+                    color: 'var(--text-secondary)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7,
+                  }}
+                >
+                  <li>
+                    {es
+                      ? 'Clasificación real de jugadas (!!, !, ✓, ?!, ?, ??) basada en pérdida de centipeones.'
+                      : 'Real move classification (!!, !, ✓, ?!, ?, ??) computed from centipawn and win-% delta.'}
+                  </li>
+                  <li>
+                    {es
+                      ? 'Arrastra piezas o haz clic; selector completo de coronación (D, T, A, C).'
+                      : 'Smooth drag-and-drop or click-to-move with full pawn promotion picker.'}
+                  </li>
+                  <li>
+                    {es
+                      ? 'Cada partida se guarda automáticamente para revisarla en el Laboratorio Stockfish.'
+                      : 'Every match archives locally so you can re-open and analyze with MultiPV anytime.'}
+                  </li>
+                </ul>
               </div>
 
-              <div className="eq-card eq-card--subtle" style={{ padding: 16 }}>
-                <div className="eq-row-between" style={{ marginBottom: 6 }}>
-                  <span className="eq-badge eq-badge--coral">
-                    {sideToMove === 'w'
+              <div className="eq-card eq-card--subtle eq-stack-sm">
+                <h2 style={{ fontSize: '1rem' }}>
+                  {es ? '¿Buscas un calentamiento táctico rápido?' : 'Want a fast tactical warmup?'}
+                </h2>
+                <p style={{ fontSize: '0.83rem', color: 'var(--text-secondary)' }}>
+                  {es
+                    ? `Récord actual en Puzzle Rush: ${user.puzzleRushBest}.`
+                    : `Current Puzzle Rush personal best: ${user.puzzleRushBest}.`}
+                </p>
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--coral eq-btn--sm"
+                  style={{ alignSelf: 'flex-start' }}
+                  onClick={() => setActiveTab('rush')}
+                >
+                  <Flame size={15} aria-hidden="true" />
+                  {t(user.locale, 'puzzleRush')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== ACTIVE LIVE MATCH STAGE ==================== */}
+        {activeTab === 'play' && inMatch && (
+          <div className="eq-grid-12">
+            {/* Board + Player Bars + Golden Clock Pills */}
+            <div className="eq-col-7">
+              <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                {/* Mobile Eval Bar */}
+                {coachEnabled && (
+                  <div className="eq-board-stage-eval-mobile">
+                    <EvalBar score={evalScore} orientation={orientation} variant="horizontal" />
+                  </div>
+                )}
+
+                {/* Top Player Bar */}
+                <PlayerStrip
+                  name={
+                    topColor === playerColor
+                      ? user.name
+                      : playMode === 'ai'
+                        ? 'Stockfish 19'
+                        : topColor === 'w'
+                          ? t(user.locale, 'white')
+                          : t(user.locale, 'black')
+                  }
+                  avatarText={topColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                  avatarColor={topColor}
+                  rating={
+                    topColor === playerColor
+                      ? `Elo ${user.elo}`
+                      : playMode === 'ai'
+                        ? botPreset.elo
+                        : null
+                  }
+                  subtitle={
+                    aiThinking && liveTurn === topColor
                       ? es
-                        ? 'Juegan Blancas'
-                        : 'White to Move'
-                      : es
-                        ? 'Juegan Negras'
-                        : 'Black to Move'}
-                  </span>
-                  <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                    ELO {curP.elo}
-                  </span>
+                        ? 'Pensando…'
+                        : 'Thinking…'
+                      : topColor === 'w'
+                        ? t(user.locale, 'white')
+                        : t(user.locale, 'black')
+                  }
+                  captured={topColor === 'w' ? material.whiteCaptured : material.blackCaptured}
+                  advantage={
+                    topColor === 'w'
+                      ? material.whiteAdvantage
+                      : -material.whiteAdvantage
+                  }
+                  clockSeconds={
+                    timeControl.baseSeconds > 0
+                      ? topColor === 'w'
+                        ? whiteSec
+                        : blackSec
+                      : null
+                  }
+                  isTurn={liveTurn === topColor && !gameOverModal}
+                />
+
+                {/* Eval + Board Row */}
+                <div className="eq-board-stage">
+                  {coachEnabled && (
+                    <div className="eq-board-stage-eval-desktop">
+                      <EvalBar score={evalScore} orientation={orientation} variant="vertical" />
+                    </div>
+                  )}
+                  <div style={{ flex: 1 }}>
+                    <ChessBoard
+                      fen={displayedFen}
+                      orientation={orientation}
+                      allowedColor={playMode === 'ai' ? playerColor : 'both'}
+                      interactive={!aiThinking && !gameOverModal && viewPly === moves.length}
+                      boardTheme={user.boardTheme}
+                      showCoordinates={user.showCoordinates}
+                      lastMove={displayedLastMove}
+                      arrows={arrows}
+                      badge={viewPly === moves.length ? badge : null}
+                      locale={user.locale}
+                      onMove={(from, to, promo) => void handleMatchMove(from, to, promo)}
+                    />
+                  </div>
                 </div>
-                <div style={{ fontWeight: 700, fontSize: '0.96rem' }}>
-                  {es ? '¡Encuentra la combinación ganadora!' : 'Spot the winning tactic!'}
+
+                {/* Bottom Player Bar */}
+                <PlayerStrip
+                  name={
+                    bottomColor === playerColor
+                      ? user.name
+                      : playMode === 'ai'
+                        ? 'Stockfish 19'
+                        : bottomColor === 'w'
+                          ? t(user.locale, 'white')
+                          : t(user.locale, 'black')
+                  }
+                  avatarText={bottomColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                  avatarColor={bottomColor}
+                  rating={
+                    bottomColor === playerColor
+                      ? `Elo ${user.elo}`
+                      : playMode === 'ai'
+                        ? botPreset.elo
+                        : null
+                  }
+                  subtitle={
+                    aiThinking && liveTurn === bottomColor
+                      ? es
+                        ? 'Pensando…'
+                        : 'Thinking…'
+                      : bottomColor === 'w'
+                        ? t(user.locale, 'white')
+                        : t(user.locale, 'black')
+                  }
+                  captured={
+                    bottomColor === 'w' ? material.whiteCaptured : material.blackCaptured
+                  }
+                  advantage={
+                    bottomColor === 'w'
+                      ? material.whiteAdvantage
+                      : -material.whiteAdvantage
+                  }
+                  clockSeconds={
+                    timeControl.baseSeconds > 0
+                      ? bottomColor === 'w'
+                        ? whiteSec
+                        : blackSec
+                      : null
+                  }
+                  isTurn={liveTurn === bottomColor && !gameOverModal}
+                />
+              </div>
+            </div>
+
+            {/* Right Sidebar: Coach Nova + Action Controls + SAN History */}
+            <div className="eq-col-5 eq-stack">
+              <div className="eq-card eq-stack">
+                <div className="eq-row-between">
+                  <div>
+                    <div className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                      Coach Nova · Stockfish 19
+                    </div>
+                    <h2 style={{ fontWeight: 700, fontSize: '1.02rem', marginTop: 2 }}>
+                      {coachMsg.title}
+                    </h2>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
+                    <div
+                      className="eq-mono"
+                      style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                    >
+                      {playerAccuracies.length > 0 ? `${liveAccuracy}%` : '--%'}
+                    </div>
+                  </div>
                 </div>
+
+                <div
+                  className="eq-card eq-card--subtle"
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    padding: 14,
+                    fontSize: '0.88rem',
+                    borderLeft: coachMsg.color ? `4px solid ${coachMsg.color}` : undefined,
+                  }}
+                >
+                  {coachMsg.body}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                  <button
+                    type="button"
+                    id="arena-hint-btn"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    disabled={aiThinking || Boolean(gameOverModal)}
+                    onClick={() => void handleCoachHint()}
+                  >
+                    <Lightbulb size={15} aria-hidden="true" /> {t(user.locale, 'bestMove')}
+                  </button>
+                  <button
+                    type="button"
+                    id="arena-undo-btn"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    disabled={aiThinking || moves.length === 0 || Boolean(gameOverModal)}
+                    onClick={handleUndo}
+                  >
+                    <Undo2 size={15} aria-hidden="true" /> {t(user.locale, 'undo')}
+                  </button>
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+                  >
+                    <RefreshCw size={15} aria-hidden="true" /> {t(user.locale, 'flipBoard')}
+                  </button>
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--danger eq-btn--sm"
+                    disabled={Boolean(gameOverModal)}
+                    onClick={() => setConfirmMatchAction('resign')}
+                  >
+                    <Flag size={15} aria-hidden="true" /> {t(user.locale, 'resign')}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
+                  onClick={() => {
+                    if (!gameOverModal && moves.length > 0) {
+                      setConfirmMatchAction('new_game');
+                    } else {
+                      matchActiveRef.current = false;
+                      setInMatch(false);
+                    }
+                  }}
+                >
+                  <Sliders size={14} aria-hidden="true" />{' '}
+                  {es ? 'Ajustes de partida / Nueva partida' : 'Match setup / New game'}
+                </button>
               </div>
 
-              <button
-                type="button"
-                className="eq-btn eq-btn--outline eq-btn--full"
-                onClick={() => endRush(es ? 'Sesión finalizada' : 'Session ended', rushScore)}
+              <MoveHistoryPanel
+                moves={moves}
+                activePly={viewPly}
+                locale={user.locale}
+                onSelectPly={setViewPly}
+                onCopyPgn={() => copyText(rulesRef.current.pgn(), 'PGN')}
+                onCopyFen={() => copyText(displayedFen, 'FEN')}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 2: PUZZLE RUSH ==================== */}
+        {activeTab === 'rush' && !rushRunning && (
+          <div
+            className="eq-card eq-card--forest"
+            style={{ maxWidth: 620, margin: '0 auto', padding: 32, textAlign: 'center' }}
+          >
+            <div className="eq-stack" style={{ alignItems: 'center' }}>
+              <div
+                style={{
+                  width: 66,
+                  height: 66,
+                  borderRadius: 20,
+                  background: 'var(--accent-coral)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxShadow: '0 10px 24px rgba(240, 146, 125, 0.35)',
+                }}
               >
-                {es ? 'Terminar Sprint' : 'Finish Sprint'}
+                <Flame size={34} color="var(--text-on-coral)" aria-hidden="true" />
+              </div>
+              <h2 style={{ fontSize: '1.85rem' }}>{t(user.locale, 'puzzleRush')}</h2>
+              <p style={{ fontSize: '0.92rem', color: 'var(--text-on-hero-muted)', maxWidth: 420 }}>
+                {es
+                  ? 'Resuelve el máximo número de tácticas en 3 minutos con 3 vidas. La dificultad sube con cada acierto.'
+                  : 'Solve as many escalating tactical puzzles as you can in 3 minutes with 3 lives.'}
+              </p>
+              <div className="eq-row" style={{ gap: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <div
+                  style={{
+                    padding: '12px 22px',
+                    borderRadius: 18,
+                    background: 'rgba(255,255,255,0.1)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '0.7rem',
+                      opacity: 0.82,
+                      textTransform: 'uppercase',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {t(user.locale, 'arenaRushBest')}
+                  </div>
+                  <div
+                    className="eq-mono"
+                    style={{ fontSize: '1.6rem', fontWeight: 700, color: 'var(--eq-gold-400)' }}
+                  >
+                    {user.puzzleRushBest}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    padding: '12px 22px',
+                    borderRadius: 18,
+                    background: 'rgba(255,255,255,0.1)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '0.7rem',
+                      opacity: 0.82,
+                      textTransform: 'uppercase',
+                      fontWeight: 700,
+                    }}
+                  >
+                    Bonus
+                  </div>
+                  <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700 }}>
+                    +20 XP
+                  </div>
+                </div>
+              </div>
+              <button
+                id="start-puzzle-rush-btn"
+                type="button"
+                className="eq-btn eq-btn--coral eq-btn--lg"
+                style={{ width: '100%', maxWidth: 280, marginTop: 6 }}
+                onClick={startRush}
+              >
+                {t(user.locale, 'arenaRushStart')} <ArrowRight size={18} aria-hidden="true" />
               </button>
             </div>
           </div>
-        );
-      })()}
+        )}
 
-      {/* ==================== TAB 3: STOCKFISH 19 ANALYSIS LAB ==================== */}
-      {activeTab === 'analysis' && (
-        <div className="eq-grid-12">
-          <div className="eq-col-7">
-            <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
-              <div className="eq-board-stage-eval-mobile">
-                <EvalBar
-                  score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
-                  orientation={labOrientation}
-                  variant="horizontal"
-                />
+        {activeTab === 'rush' && rushRunning && rushQueue.length > 0 && (() => {
+          const curP = rushQueue[rushScore % rushQueue.length];
+          const sideToMove = new ChessRules(curP.fen).turn();
+          return (
+            <div className="eq-grid-12">
+              <div className="eq-col-7">
+                <div className="eq-board-stage">
+                  <div style={{ flex: 1 }}>
+                    <ChessBoard
+                      fen={rushFen}
+                      orientation={sideToMove}
+                      allowedColor={sideToMove}
+                      interactive={!rushLocked}
+                      boardTheme={user.boardTheme}
+                      showCoordinates={user.showCoordinates}
+                      lastMove={rushLastMove}
+                      badge={rushBadge}
+                      locale={user.locale}
+                      onMove={handleRushMove}
+                    />
+                  </div>
+                </div>
               </div>
-              <div className="eq-board-stage">
-                <div className="eq-board-stage-eval-desktop">
+
+              <div className="eq-col-5 eq-card eq-stack">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
+                    <div className="eq-display-kicker">{t(user.locale, 'arenaRushTimeLeft')}</div>
+                    <div
+                      className="eq-mono"
+                      style={{
+                        fontSize: '1.3rem',
+                        fontWeight: 700,
+                        color: rushTime <= 20 ? 'var(--text-danger)' : 'var(--text-gold)',
+                      }}
+                    >
+                      {formatClock(rushTime)}
+                    </div>
+                  </div>
+                  <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
+                    <div className="eq-display-kicker">{t(user.locale, 'arenaRushScore')}</div>
+                    <div
+                      className="eq-mono"
+                      style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                    >
+                      {rushScore}
+                    </div>
+                  </div>
+                  <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
+                    <div className="eq-display-kicker">{es ? 'Vidas' : 'Lives'}</div>
+                    <div
+                      className="eq-row"
+                      style={{ justifyContent: 'center', gap: 3, marginTop: 4 }}
+                      aria-label={es ? `${rushLives} de 3 vidas` : `${rushLives} of 3 lives`}
+                    >
+                      {[0, 1, 2].map((i) => (
+                        <Heart
+                          key={i}
+                          size={16}
+                          aria-hidden="true"
+                          fill={i < rushLives ? 'var(--eq-blunder)' : 'none'}
+                          color={i < rushLives ? 'var(--eq-blunder)' : 'var(--text-muted)'}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="eq-card eq-card--subtle"
+                  role="status"
+                  aria-live="polite"
+                  style={{ padding: 16 }}
+                >
+                  <div className="eq-row-between" style={{ marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+                    <span className="eq-badge eq-badge--coral">
+                      {sideToMove === 'w'
+                        ? es
+                          ? 'Juegan blancas'
+                          : 'White to move'
+                        : es
+                          ? 'Juegan negras'
+                          : 'Black to move'}
+                    </span>
+                    <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                      Elo {curP.elo}
+                    </span>
+                  </div>
+                  <h2 style={{ fontWeight: 700, fontSize: '0.96rem' }}>
+                    {es ? 'Encuentra la combinación ganadora' : 'Spot the winning tactic'}
+                  </h2>
+                </div>
+
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--outline eq-btn--full"
+                  onClick={() => endRush(es ? 'Sesión finalizada' : 'Session ended', rushScore)}
+                >
+                  {es ? 'Terminar sprint' : 'Finish sprint'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ==================== TAB 3: STOCKFISH 19 ANALYSIS LAB ==================== */}
+        {activeTab === 'analysis' && (
+          <div className="eq-grid-12">
+            <div className="eq-col-7">
+              <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                <div className="eq-board-stage-eval-mobile">
                   <EvalBar
                     score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
                     orientation={labOrientation}
-                    variant="vertical"
+                    variant="horizontal"
                   />
                 </div>
-                <div style={{ flex: 1 }}>
-                  <ChessBoard
-                    fen={labFen}
-                    orientation={labOrientation}
-                    allowedColor="both"
-                    interactive
-                    boardTheme={user.boardTheme}
-                    showCoordinates={user.showCoordinates}
-                    arrows={labBestArrow}
-                    onMove={handleLabMove}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="eq-col-5 eq-stack">
-            <div className="eq-card eq-stack">
-              <div className="eq-row-between">
-                <div>
-                  <span className="eq-display-kicker" style={{ color: 'var(--eq-forest-700)' }}>
-                    STOCKFISH 19 MULTIPV
-                  </span>
-                  <h3 style={{ fontSize: '1.1rem', marginTop: 2 }}>
-                    {es ? 'Top 3 Líneas del Motor' : 'Top 3 Engine Lines'}
-                  </h3>
-                </div>
-                <span className="eq-badge eq-badge--forest eq-mono">
-                  {labBusy ? `d${labDepth}…` : `depth ${labDepth}`}
-                </span>
-              </div>
-
-              <div className="eq-stack-sm" style={{ gap: 8 }}>
-                {labLines.length === 0 ? (
-                  <div className="eq-card eq-card--subtle" style={{ padding: 12, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                    {es ? 'Analizando posición con Stockfish 19…' : 'Analyzing position with Stockfish 19…'}
+                <div className="eq-board-stage">
+                  <div className="eq-board-stage-eval-desktop">
+                    <EvalBar
+                      score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
+                      orientation={labOrientation}
+                      variant="vertical"
+                    />
                   </div>
-                ) : (
-                  labLines.map((line) => {
-                    const sanMoves = new ChessRules(labFen).uciLineToSan(line.pv, 6);
-                    return (
-                      <div
-                        key={line.multipv}
-                        className="eq-card eq-card--subtle eq-row"
-                        style={{ padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}
-                      >
-                        <span
-                          className="eq-mono"
-                          style={{
-                            padding: '3px 7px',
-                            borderRadius: 7,
-                            fontSize: '0.76rem',
-                            fontWeight: 800,
-                            background: 'var(--eq-forest-700)',
-                            color: '#ffffff',
-                            minWidth: 50,
-                            textAlign: 'center',
-                          }}
-                        >
-                          {formatEngineScore(line.score)}
-                        </span>
-                        <span className="eq-mono" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
-                          {sanMoves.join(' ')}
-                        </span>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  onClick={() => setLabOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-                >
-                  <RefreshCw size={14} /> {t(user.locale, 'flipBoard')}
-                </button>
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  onClick={() => setLabImportOpen(true)}
-                >
-                  <Upload size={14} /> FEN / PGN
-                </button>
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--ghost eq-btn--sm"
-                  onClick={() => {
-                    labRulesRef.current = new ChessRules();
-                    setLabMoves([]);
-                    setLabPly(0);
-                    setLabFen(STARTING_FEN);
-                    void runLabAnalysis(STARTING_FEN);
-                  }}
-                >
-                  <RotateCcw size={14} /> {es ? 'Inicio' : 'Reset'}
-                </button>
+                  <div style={{ flex: 1 }}>
+                    <ChessBoard
+                      fen={labFen}
+                      orientation={labOrientation}
+                      allowedColor="both"
+                      interactive
+                      boardTheme={user.boardTheme}
+                      showCoordinates={user.showCoordinates}
+                      arrows={labBestArrow}
+                      locale={user.locale}
+                      onMove={handleLabMove}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
-            <MoveHistoryPanel
-              moves={labMoves}
-              activePly={labPly}
-              locale={user.locale}
-              onSelectPly={selectLabPly}
-              onCopyFen={() => copyText(labFen, 'FEN')}
-            />
+            <div className="eq-col-5 eq-stack">
+              <div className="eq-card eq-stack">
+                <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <span className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                      Stockfish 19 MultiPV
+                    </span>
+                    <h2 style={{ fontSize: '1.1rem', marginTop: 2 }}>
+                      {es ? 'Top 3 líneas del motor' : 'Top 3 engine lines'}
+                    </h2>
+                  </div>
+                  <span className="eq-badge eq-badge--forest eq-mono">
+                    {labBusy
+                      ? `${t(user.locale, 'arenaDepthLabel')} ${labDepth}…`
+                      : `${t(user.locale, 'arenaDepthLabel')} ${labDepth}`}
+                  </span>
+                </div>
+
+                <div className="eq-stack-sm" style={{ gap: 8 }} aria-live="polite">
+                  {labBusy && labLines.length === 0 ? (
+                    <div
+                      className="eq-card eq-card--subtle"
+                      style={{ padding: 12, fontSize: '0.84rem', color: 'var(--text-secondary)' }}
+                    >
+                      {es
+                        ? 'Analizando posición con Stockfish 19…'
+                        : 'Analyzing position with Stockfish 19…'}
+                    </div>
+                  ) : labPositionStatus.over ? (
+                    <div
+                      className="eq-card eq-card--subtle"
+                      style={{ padding: 12, fontSize: '0.84rem', color: 'var(--text-secondary)' }}
+                    >
+                      {labPositionStatus.type === 'checkmate'
+                        ? es
+                          ? 'Jaque mate en el tablero. No hay jugadas legales para analizar.'
+                          : 'Checkmate on the board. There are no legal moves to analyze.'
+                        : es
+                          ? 'Posición finalizada en tablas. No hay jugadas legales para analizar.'
+                          : 'Game ended in a draw. There are no legal moves to analyze.'}
+                    </div>
+                  ) : labError || (!labBusy && labLines.length === 0) ? (
+                    <div
+                      className="eq-card eq-stack-sm"
+                      role="alert"
+                      style={{
+                        padding: 14,
+                        background: 'var(--bg-danger-subtle)',
+                        borderColor: 'var(--text-danger)',
+                      }}
+                    >
+                      <div className="eq-row" style={{ gap: 8 }}>
+                        <AlertTriangle size={16} color="var(--text-danger)" aria-hidden="true" />
+                        <strong style={{ fontSize: '0.86rem', color: 'var(--text-danger)' }}>
+                          {t(user.locale, 'arenaEngineErrorTitle')}
+                        </strong>
+                      </div>
+                      <p style={{ fontSize: '0.82rem', color: 'var(--text-primary)', margin: 0 }}>
+                        {t(user.locale, 'arenaEngineErrorBody')}
+                      </p>
+                      <button
+                        type="button"
+                        className="eq-btn eq-btn--outline eq-btn--sm"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() => void runLabAnalysis(labFen)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        {t(user.locale, 'engineRetry')}
+                      </button>
+                    </div>
+                  ) : (
+                    labLines.map((line) => {
+                      const sanMoves = new ChessRules(labFen).uciLineToSan(line.pv, 6);
+                      return (
+                        <div
+                          key={line.multipv}
+                          className="eq-card eq-card--subtle eq-row"
+                          style={{ padding: '10px 12px', gap: 10, alignItems: 'flex-start' }}
+                        >
+                          <span
+                            className="eq-mono"
+                            style={{
+                              padding: '3px 7px',
+                              borderRadius: 7,
+                              fontSize: '0.76rem',
+                              fontWeight: 700,
+                              background: 'var(--accent-primary)',
+                              color: 'var(--text-on-hero)',
+                              minWidth: 50,
+                              textAlign: 'center',
+                            }}
+                          >
+                            {formatEngineScore(line.score)}
+                          </span>
+                          <span className="eq-mono" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
+                            {sanMoves.join(' ')}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    onClick={() => setLabOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" /> {t(user.locale, 'flipBoard')}
+                  </button>
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    onClick={() => setLabImportOpen(true)}
+                  >
+                    <Upload size={14} aria-hidden="true" /> FEN / PGN
+                  </button>
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--ghost eq-btn--sm"
+                    onClick={() => {
+                      labRulesRef.current = new ChessRules();
+                      setLabMoves([]);
+                      setLabPly(0);
+                      setLabFen(STARTING_FEN);
+                      void runLabAnalysis(STARTING_FEN);
+                    }}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" /> {es ? 'Inicio' : 'Reset'}
+                  </button>
+                </div>
+              </div>
+
+              <MoveHistoryPanel
+                moves={labMoves}
+                activePly={labPly}
+                locale={user.locale}
+                onSelectPly={selectLabPly}
+                onCopyFen={() => copyText(labFen, 'FEN')}
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* ==================== MODALS ==================== */}
+      {/* Confirmation Guard Modal (Resign / Discard Active Match) */}
+      <Modal
+        open={Boolean(confirmMatchAction)}
+        onClose={() => setConfirmMatchAction(null)}
+        closeLabel={t(user.locale, 'modalClose')}
+        title={
+          confirmMatchAction === 'resign'
+            ? t(user.locale, 'confirmResignTitle')
+            : es
+              ? '¿Descartar partida en curso?'
+              : 'Discard active match?'
+        }
+      >
+        <div className="eq-stack">
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', margin: 0 }}>
+            {confirmMatchAction === 'resign'
+              ? t(user.locale, 'confirmResignBody')
+              : es
+                ? 'Volver a los ajustes terminará la partida actual en progreso sin guardar el resultado.'
+                : 'Returning to match setup will end your active game in progress without saving the result.'}
+          </p>
+          <div className="eq-row" style={{ gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="eq-btn eq-btn--outline"
+              onClick={() => setConfirmMatchAction(null)}
+            >
+              {t(user.locale, 'cancel')}
+            </button>
+            <button
+              type="button"
+              className="eq-btn eq-btn--danger"
+              onClick={() => {
+                const action = confirmMatchAction;
+                setConfirmMatchAction(null);
+                if (action === 'resign') {
+                  finalizeGame(
+                    {
+                      over: true,
+                      type: 'checkmate',
+                      winner: rulesRef.current.turn() === 'w' ? 'b' : 'w',
+                    },
+                    moves,
+                    es ? 'Abandono' : 'Resignation',
+                  );
+                } else if (action === 'new_game') {
+                  matchActiveRef.current = false;
+                  setInMatch(false);
+                }
+              }}
+            >
+              {confirmMatchAction === 'resign'
+                ? es
+                  ? 'Rendirse en la partida'
+                  : 'Resign match'
+                : es
+                  ? 'Iniciar nueva partida'
+                  : 'Start new game'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Game Over Modal */}
       <Modal
         open={Boolean(gameOverModal)}
         onClose={() => setGameOverModal(null)}
+        closeLabel={t(user.locale, 'modalClose')}
         title={
           gameOverModal?.result === 'win'
             ? es
-              ? '¡Victoria!'
-              : 'Victory!'
+              ? 'Victoria'
+              : 'Victory'
             : gameOverModal?.result === 'draw'
               ? es
                 ? 'Tablas'
                 : 'Draw'
               : es
-                ? 'Fin de la Partida'
-                : 'Game Over'
+                ? 'Fin de la partida'
+                : 'Game over'
         }
       >
         {gameOverModal && (
@@ -1787,21 +2111,21 @@ export const ArenaSurface: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
                 <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
-                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 800 }}>
+                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 700 }}>
                   {gameOverModal.accuracy}%
                 </div>
               </div>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
-                <div className="eq-display-kicker">ELO</div>
+                <div className="eq-display-kicker">Elo</div>
                 <div
                   className="eq-mono"
                   style={{
                     fontSize: '1.35rem',
-                    fontWeight: 800,
+                    fontWeight: 700,
                     color:
                       gameOverModal.eloDelta >= 0
-                        ? 'var(--eq-best)'
-                        : 'var(--eq-blunder)',
+                        ? 'var(--text-accent)'
+                        : 'var(--text-danger)',
                   }}
                 >
                   {gameOverModal.eloDelta >= 0
@@ -1811,7 +2135,10 @@ export const ArenaSurface: React.FC = () => {
               </div>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
                 <div className="eq-display-kicker">XP</div>
-                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--eq-gold-600)' }}>
+                <div
+                  className="eq-mono"
+                  style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-gold)' }}
+                >
                   +{gameOverModal.xpEarned}
                 </div>
               </div>
@@ -1827,7 +2154,7 @@ export const ArenaSurface: React.FC = () => {
                   loadPgnIntoLab(pgn);
                 }}
               >
-                <Microscope size={16} />
+                <Microscope size={16} aria-hidden="true" />
                 {t(user.locale, 'reviewGame')}
               </button>
               <button
@@ -1838,7 +2165,7 @@ export const ArenaSurface: React.FC = () => {
                   startMatch();
                 }}
               >
-                {es ? 'Jugar Revancha' : 'Rematch'}
+                {es ? 'Jugar revancha' : 'Rematch'}
               </button>
             </div>
           </div>
@@ -1849,25 +2176,29 @@ export const ArenaSurface: React.FC = () => {
       <Modal
         open={Boolean(rushSummary)}
         onClose={() => setRushSummary(null)}
-        title={rushSummary?.reason || 'Puzzle Rush'}
+        closeLabel={t(user.locale, 'modalClose')}
+        title={rushSummary?.reason || t(user.locale, 'puzzleRush')}
       >
         {rushSummary && (
           <div className="eq-stack" style={{ textAlign: 'center' }}>
             {rushSummary.isRecord && (
               <span className="eq-badge eq-badge--gold" style={{ alignSelf: 'center' }}>
-                {es ? '¡NUEVO RÉCORD PERSONAL!' : 'NEW PERSONAL RECORD!'}
+                {es ? 'Nuevo récord personal' : 'New personal record'}
               </span>
             )}
             <div className="eq-grid-2" style={{ gap: 10 }}>
               <div className="eq-card eq-card--subtle">
                 <div className="eq-display-kicker">{es ? 'Resueltos' : 'Solved'}</div>
-                <div className="eq-mono" style={{ fontSize: '1.8rem', fontWeight: 800 }}>
+                <div className="eq-mono" style={{ fontSize: '1.8rem', fontWeight: 700 }}>
                   {rushSummary.score}
                 </div>
               </div>
               <div className="eq-card eq-card--subtle">
                 <div className="eq-display-kicker">XP</div>
-                <div className="eq-mono" style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--eq-best)' }}>
+                <div
+                  className="eq-mono"
+                  style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                >
                   +{rushSummary.xp}
                 </div>
               </div>
@@ -1882,14 +2213,14 @@ export const ArenaSurface: React.FC = () => {
                   startRush();
                 }}
               >
-                {es ? 'Reintentar' : 'Play Again'}
+                {es ? 'Jugar de nuevo' : 'Play again'}
               </button>
               <button
                 type="button"
                 className="eq-btn eq-btn--outline"
                 onClick={() => setRushSummary(null)}
               >
-                {es ? 'Cerrar' : 'Close'}
+                {t(user.locale, 'dismiss')}
               </button>
             </div>
           </div>
@@ -1900,26 +2231,36 @@ export const ArenaSurface: React.FC = () => {
       <Modal
         open={labImportOpen}
         onClose={() => setLabImportOpen(false)}
+        closeLabel={t(user.locale, 'modalClose')}
         title={es ? 'Importar FEN o PGN' : 'Import FEN or PGN'}
       >
         <div className="eq-stack">
-          <textarea
-            className="eq-input eq-mono"
-            rows={5}
-            value={labImportText}
-            onChange={(e) => setLabImportText(e.target.value)}
-            placeholder={
-              es
-                ? 'Pega aquí una posición FEN o partida PGN…'
-                : 'Paste any FEN string or full PGN notation here…'
-            }
-          />
+          <div className="eq-stack-sm" style={{ gap: 6 }}>
+            <label
+              htmlFor={labImportId}
+              style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-primary)' }}
+            >
+              {t(user.locale, 'arenaAnalysisPastePgn')}
+            </label>
+            <textarea
+              id={labImportId}
+              className="eq-input eq-mono"
+              rows={5}
+              value={labImportText}
+              onChange={(e) => setLabImportText(e.target.value)}
+              placeholder={
+                es
+                  ? 'Pega aquí una posición FEN o partida PGN…'
+                  : 'Paste any FEN string or full PGN notation here…'
+              }
+            />
+          </div>
           <button
             type="button"
             className="eq-btn eq-btn--primary eq-btn--full"
             onClick={handleLabImport}
           >
-            {es ? 'Analizar con Stockfish 19' : 'Analyze with Stockfish 19'}
+            {t(user.locale, 'arenaAnalysisLoadFen')}
           </button>
         </div>
       </Modal>
@@ -1927,69 +2268,3 @@ export const ArenaSurface: React.FC = () => {
   );
 };
 
-const PlayerStrip: React.FC<{
-  name: string;
-  subtitle: string;
-  captured: string[];
-  advantage: number;
-  clockSeconds: number | null;
-  isTurn: boolean;
-}> = ({ name, subtitle, captured, advantage, clockSeconds, isTurn }) => {
-  const lowClock = clockSeconds !== null && clockSeconds <= 20;
-  return (
-    <div
-      className="eq-row-between"
-      style={{
-        padding: '10px 14px',
-        borderRadius: 16,
-        background: 'var(--bg-surface)',
-        border: `1.5px solid ${isTurn ? 'var(--eq-forest-700)' : 'var(--border-subtle)'}`,
-      }}
-    >
-      <div style={{ minWidth: 0 }}>
-        <div className="eq-row" style={{ gap: 8 }}>
-          <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>{name}</span>
-          <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-            {subtitle}
-          </span>
-        </div>
-        <div
-          style={{
-            fontSize: '0.82rem',
-            color: 'var(--text-secondary)',
-            minHeight: 18,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 3,
-          }}
-        >
-          {captured.slice(0, 12).map((p, idx) => (
-            <span key={idx} style={{ lineHeight: 1 }}>
-              {PIECE_UNICODE[p] || ''}
-            </span>
-          ))}
-          {advantage > 0 && (
-            <span className="eq-mono" style={{ fontSize: '0.72rem', fontWeight: 700, marginLeft: 4 }}>
-              +{advantage}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {clockSeconds !== null && (
-        <div
-          className={`eq-clock-pill ${
-            lowClock
-              ? 'eq-clock-pill--low'
-              : isTurn
-                ? 'eq-clock-pill--active'
-                : ''
-          }`}
-        >
-          <Clock size={14} />
-          {formatClock(clockSeconds)}
-        </div>
-      )}
-    </div>
-  );
-};

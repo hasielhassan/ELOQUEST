@@ -3,20 +3,124 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>ELOQUEST — Interactive Chess Academy &amp; Stockfish Coach</title>
+    <title>ELOQUEST: Offline-First Chess Academy &amp; Stockfish 19 Coach</title>
     <meta
       name="description"
-      content="Master chess offline with Stockfish 19 AI coaching, spaced-repetition tactical drills, interactive opening courses, Puzzle Rush, and deep game analysis."
+      content="Master chess offline with Stockfish 19 WebAssembly coaching, SM-2 spaced repetition tactics, adaptive Glicko-2 placement, Puzzle Rush, and live online multiplayer."
     />
-    <meta name="theme-color" content="#365949" />
+    <meta name="theme-color" content="#f4f7f5" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="ELOQUEST" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="canonical" href="https://eloquest.hasielhassan.com/" />
+    <link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/" data-eq-seo="1" />
+    <link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/" data-eq-seo="1" />
+    <link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/" data-eq-seo="1" />
+    <meta property="og:type" content="website" data-eq-seo="1" />
+    <meta property="og:site_name" content="ELOQUEST" data-eq-seo="1" />
+    <meta
+      property="og:title"
+      content="ELOQUEST: Offline-First Chess Academy &amp; Stockfish 19 Coach"
+      data-eq-seo="1"
+    />
+    <meta
+      property="og:description"
+      content="Master chess offline with Stockfish 19 WebAssembly coaching, SM-2 spaced repetition tactics, adaptive Glicko-2 placement, Puzzle Rush, and live online multiplayer."
+      data-eq-seo="1"
+    />
+    <meta property="og:url" content="https://eloquest.hasielhassan.com/" data-eq-seo="1" />
+    <meta property="og:locale" content="en_US" data-eq-seo="1" />
+    <meta property="og:locale:alternate" content="es_ES" data-eq-seo="1" />
+    <meta property="og:image" content="https://eloquest.hasielhassan.com/og-card.png" data-eq-seo="1" />
+    <meta property="og:image:width" content="1200" data-eq-seo="1" />
+    <meta property="og:image:height" content="630" data-eq-seo="1" />
+    <meta
+      property="og:image:alt"
+      content="ELOQUEST offline-first chess academy and Stockfish 19 arena"
+      data-eq-seo="1"
+    />
+    <meta name="twitter:card" content="summary_large_image" data-eq-seo="1" />
+    <meta
+      name="twitter:title"
+      content="ELOQUEST: Offline-First Chess Academy &amp; Stockfish 19 Coach"
+      data-eq-seo="1"
+    />
+    <meta
+      name="twitter:description"
+      content="Master chess offline with Stockfish 19 WebAssembly coaching, SM-2 spaced repetition tactics, adaptive Glicko-2 placement, Puzzle Rush, and live online multiplayer."
+      data-eq-seo="1"
+    />
+    <meta name="twitter:image" content="https://eloquest.hasielhassan.com/og-card.png" data-eq-seo="1" />
+    <script type="application/ld+json" data-eq-seo="1">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://eloquest.hasielhassan.com/#website",
+            "url": "https://eloquest.hasielhassan.com/",
+            "name": "ELOQUEST",
+            "inLanguage": ["en", "es"]
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://eloquest.hasielhassan.com/#webapp",
+            "name": "ELOQUEST",
+            "url": "https://eloquest.hasielhassan.com/",
+            "description": "Offline-first chess academy and arena powered by Stockfish 19 WebAssembly, SM-2 spaced repetition tactics, adaptive Glicko-2 placement, and live Cloudflare Workers multiplayer.",
+            "applicationCategory": "GameApplication",
+            "operatingSystem": "Any (Web / PWA)",
+            "isAccessibleForFree": true,
+            "inLanguage": ["en", "es"],
+            "image": "https://eloquest.hasielhassan.com/og-card.png",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <header style="padding: 20px; max-width: 960px; margin: 0 auto">
+        <strong>ELOQUEST</strong>
+        <nav aria-label="Primary links" style="margin-top: 8px; display: flex; gap: 14px; flex-wrap: wrap">
+          <a href="/learn">Academy &amp; Drills</a>
+          <a href="/arena">Stockfish 19 Arena</a>
+          <a href="/profile">Score &amp; Analytics</a>
+          <a href="/es/">Español</a>
+          <a href="/privacy">Privacy Policy</a>
+          <a href="/terms">Terms of Service</a>
+        </nav>
+      </header>
+      <main style="padding: 12px 20px 48px; max-width: 960px; margin: 0 auto; font-family: system-ui, sans-serif; line-height: 1.6">
+        <h1>ELOQUEST: Offline-First Chess Academy and Stockfish 19 Arena</h1>
+        <p>
+          ELOQUEST is a free, offline-first Progressive Web App for structured chess improvement and live play.
+          It pairs a local Stockfish 19 WebAssembly engine with adaptive Glicko-2 placement testing, SuperMemo 2
+          (SM-2) spaced repetition drills, MultiPV game review, and optional Cloudflare Workers online multiplayer
+          rooms with zero personally identifiable information stored in the cloud.
+        </p>
+        <section>
+          <h2>Core training and play features</h2>
+          <ul>
+            <li><strong>Adaptive placement test:</strong> 12 to 15 blind tactical puzzles calibrated with Glicko-2 uncertainty modeling to estimate your initial playing strength.</li>
+            <li><strong>6 mastery modules:</strong> Structured progression covering opening principles, tactical motifs, endgame fundamentals, positional strategy, calculation patterns, and master game synthesis.</li>
+            <li><strong>4 training methodologies:</strong> Tactical Vision, Opening Traps and Refutations, Positional Strategy, and Woodpecker Pattern Cycles.</li>
+            <li><strong>Stockfish 19 Analysis Lab:</strong> MultiPV centipawn and mate evaluation, move accuracy classification, and PGN/FEN review running locally in a Web Worker.</li>
+            <li><strong>Play vs. AI and Puzzle Rush:</strong> Calibrated Stockfish 19 bots from 700 to 2400 Elo plus 3-minute high-speed Puzzle Rush sessions.</li>
+            <li><strong>Live online PvP rooms:</strong> Shareable room links with synchronized server clocks and FIDE move validation on Cloudflare Durable Objects.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

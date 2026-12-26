@@ -8,42 +8,59 @@ export interface PwaState {
   canInstallNative: boolean;
   isInstalled: boolean;
   isIosSafari: boolean;
+  isIosNonSafari: boolean;
   isOnline: boolean;
+  offlineReady: boolean;
   updateAvailable: boolean;
 }
 
 /**
- * Manages client-side PWA installability, standalone detection, offline status,
+ * Manages client-side PWA installability, standalone detection, offline precache status,
  * and service worker update notifications.
  */
 class PwaManager {
   private deferredPrompt: BeforeInstallPromptEvent | null = null;
   private listeners = new Set<(state: PwaState) => void>();
   private applyUpdateFn: (() => Promise<void>) | null = null;
+  private initialized = false;
   private state: PwaState = {
     canInstallNative: false,
     isInstalled: false,
     isIosSafari: false,
+    isIosNonSafari: false,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    offlineReady: false,
     updateAvailable: false,
   };
 
   init(): void {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.initialized) return;
+    this.initialized = true;
 
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
 
     const ua = window.navigator.userAgent;
-    const isIos = /iPad|iPhone|iPod/.test(ua);
-    const isSafari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
+    const isIpadOs =
+      window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
+    const isIos = /iPad|iPhone|iPod/.test(ua) || isIpadOs;
+    const isIosNonSafari = isIos && /CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+    const isSafari =
+      /Safari/.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+
+    const hasActiveSw =
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      Boolean(navigator.serviceWorker.controller);
 
     this.state = {
       ...this.state,
       isInstalled: standalone,
       isIosSafari: isIos && isSafari && !standalone,
+      isIosNonSafari: isIosNonSafari && !standalone,
       isOnline: navigator.onLine,
+      offlineReady: this.state.offlineReady || hasActiveSw,
     };
 
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -63,6 +80,10 @@ class PwaManager {
     this.emit();
   }
 
+  markOfflineReady(): void {
+    this.update({ offlineReady: true });
+  }
+
   registerUpdateHandler(fn: () => Promise<void>): void {
     this.applyUpdateFn = fn;
     this.update({ updateAvailable: true });
@@ -77,14 +98,22 @@ class PwaManager {
   }
 
   async promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
-    if (!this.deferredPrompt) return 'unavailable';
-    await this.deferredPrompt.prompt();
-    const { outcome } = await this.deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      this.deferredPrompt = null;
-      this.update({ canInstallNative: false, isInstalled: true });
+    const promptEvent = this.deferredPrompt;
+    if (!promptEvent) return 'unavailable';
+    // BeforeInstallPromptEvent can only be prompted once; clear immediately regardless of outcome
+    this.deferredPrompt = null;
+    this.update({ canInstallNative: false });
+
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      if (outcome === 'accepted') {
+        this.update({ isInstalled: true });
+      }
+      return outcome;
+    } catch {
+      return 'dismissed';
     }
-    return outcome;
   }
 
   getState(): PwaState {

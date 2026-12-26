@@ -25,8 +25,8 @@ import {
   cloudService,
   type CloudLeaderboardEntry,
 } from '../core/cloud/CloudService';
-import { t } from '../core/i18n/translations';
-import type { BoardThemeId } from '../core/storage/types';
+import { t, type TranslationKey } from '../core/i18n/translations';
+import type { AppTheme, BoardThemeId, GameRecord, Locale } from '../core/storage/types';
 import {
   getPlayerTier,
   isProvisionalRating,
@@ -38,15 +38,26 @@ import { useApp } from '../state/AppContext';
 
 const BOARD_SWATCHES: Array<{
   id: BoardThemeId;
-  label: string;
+  labelKey: TranslationKey;
   light: string;
   dark: string;
 }> = [
-  { id: 'forest', label: 'Forest', light: '#eef2e6', dark: '#4b7360' },
-  { id: 'walnut', label: 'Walnut', light: '#f0dfc8', dark: '#9c6b47' },
-  { id: 'slate', label: 'Slate', light: '#e4e9ed', dark: '#5b7183' },
-  { id: 'obsidian', label: 'Obsidian', light: '#b9c4be', dark: '#25362f' },
+  { id: 'forest', labelKey: 'boardThemeForest', light: '#eef2e6', dark: '#4b7360' },
+  { id: 'walnut', labelKey: 'boardThemeWalnut', light: '#f0dfc8', dark: '#9c6b47' },
+  { id: 'slate', labelKey: 'boardThemeSlate', light: '#e4e9ed', dark: '#5b7183' },
+  { id: 'obsidian', labelKey: 'boardThemeObsidian', light: '#b9c4be', dark: '#25362f' },
 ];
+
+function formatGameResult(result: GameRecord['result'], locale: Locale): string {
+  if (locale === 'es') {
+    if (result === 'win') return 'Victoria';
+    if (result === 'loss') return 'Derrota';
+    return 'Tablas';
+  }
+  if (result === 'win') return 'Win';
+  if (result === 'loss') return 'Loss';
+  return 'Draw';
+}
 
 export const ProfileSurface: React.FC = () => {
   const {
@@ -54,10 +65,12 @@ export const ProfileSurface: React.FC = () => {
     cloudUser,
     engineStatus,
     pwa,
+    navigate,
     openArenaWithIntent,
     setAppTheme,
     setBoardTheme,
     setLocale,
+    toggleSound,
     updateUser,
     resetOnboarding,
     resetAllData,
@@ -80,6 +93,16 @@ export const ProfileSurface: React.FC = () => {
   const openLegal = (tab: LegalTab) => {
     setLegalTab(tab);
     setLegalOpen(true);
+  };
+
+  const handleLegalAnchorClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    tab: LegalTab,
+  ) => {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      openLegal(tab);
+    }
   };
 
   const loadLeaderboard = useCallback(
@@ -204,7 +227,7 @@ export const ProfileSurface: React.FC = () => {
 
   const achievements = [
     {
-      label: es ? 'Primer Drill' : 'First Drill',
+      label: es ? 'Primer ejercicio' : 'First drill',
       unlocked: user.completedPuzzles.length >= 1,
     },
     {
@@ -212,7 +235,7 @@ export const ProfileSurface: React.FC = () => {
       unlocked: user.puzzleRushBest >= 3,
     },
     {
-      label: 'Vs Stockfish',
+      label: es ? 'Contra Stockfish' : 'Vs Stockfish',
       unlocked: user.gamesPlayed >= 1,
     },
     {
@@ -220,14 +243,38 @@ export const ProfileSurface: React.FC = () => {
       unlocked: user.level >= 2,
     },
     {
-      label: 'ELO 1000+',
+      label: 'Elo 1000+',
       unlocked: user.elo >= 1000,
     },
     {
-      label: es ? '3 Módulos' : '3 Modules',
+      label: es ? '3 módulos' : '3 modules',
       unlocked: user.completedNodes.length >= 3,
     },
   ];
+
+  const themeOptions: Array<{ value: AppTheme; label: string }> = [
+    { value: 'system', label: `${t(user.locale, 'themeSystem')} (Auto)` },
+    { value: 'light', label: t(user.locale, 'themeLight') },
+    { value: 'dark', label: t(user.locale, 'themeDark') },
+  ];
+
+  const engineStatusLabel =
+    engineStatus === 'ready'
+      ? t(user.locale, 'stockfishReady')
+      : engineStatus === 'loading'
+        ? t(user.locale, 'stockfishLoading')
+        : engineStatus === 'error'
+          ? t(user.locale, 'stockfishError')
+          : t(user.locale, 'engineIdle');
+
+  const offlineStatusLabel = !pwa.isOnline
+    ? t(user.locale, 'offlineMode')
+    : pwa.offlineReady
+      ? t(user.locale, 'pwaOfflineActive')
+      : t(user.locale, 'pwaOfflineUnavailable');
+
+  const privacyHref = es ? '/es/privacy' : '/privacy';
+  const termsHref = es ? '/es/terms' : '/terms';
 
   return (
     <div className="eq-stack-lg eq-animate-in">
@@ -235,14 +282,16 @@ export const ProfileSurface: React.FC = () => {
       <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div>
           <div className="eq-display-kicker">{t(user.locale, 'masterChess')}</div>
-          <h1 className="eq-display-hero">{t(user.locale, 'scoreTitle')}</h1>
+          <h1 className="eq-display-hero" style={{ textTransform: 'none' }}>
+            {t(user.locale, 'scoreTitle')}
+          </h1>
         </div>
         <button
           type="button"
           className="eq-btn eq-btn--outline eq-btn--sm"
           onClick={resetOnboarding}
         >
-          <RotateCcw size={14} /> {t(user.locale, 'retakeDiagnostic')}
+          <RotateCcw size={14} aria-hidden="true" /> {t(user.locale, 'retakeDiagnostic')}
         </button>
       </div>
 
@@ -264,6 +313,7 @@ export const ProfileSurface: React.FC = () => {
             percent={avgAccuracy}
             label={t(user.locale, 'accuracy')}
             accentColor="var(--eq-gold-500)"
+            onDark
           />
           <div>
             <h2 style={{ fontSize: '1.45rem' }}>
@@ -283,7 +333,8 @@ export const ProfileSurface: React.FC = () => {
               )}
             </h2>
             <p style={{ fontSize: '0.84rem', color: 'var(--text-on-hero-muted)', marginTop: 2 }}>
-              {getPlayerTier(user.elo, user.locale)} · LVL {user.level} · ELO {user.elo}
+              {getPlayerTier(user.elo, user.locale)} · {t(user.locale, 'levelShort')}{' '}
+              {user.level} · Elo {user.elo}
               {isProvisionalRating(user.ratingDeviation, user.gamesPlayed)
                 ? ` (±${user.ratingDeviation} · ${es ? 'Provisional' : 'Provisional'})`
                 : ''}
@@ -291,12 +342,12 @@ export const ProfileSurface: React.FC = () => {
             {cloudUser && (
               <p style={{ fontSize: '0.76rem', color: 'var(--eq-gold-400)', fontWeight: 700, marginTop: 3 }}>
                 {es
-                  ? `PvP Verificado: ${cloudUser.pvpElo} ELO (${cloudUser.pvpGames} partidas)`
-                  : `Verified PvP: ${cloudUser.pvpElo} ELO (${cloudUser.pvpGames} games)`}
+                  ? `PvP verificado: ${cloudUser.pvpElo} Elo (${cloudUser.pvpGames} partidas)`
+                  : `Verified PvP: ${cloudUser.pvpElo} Elo (${cloudUser.pvpGames} games)`}
               </p>
             )}
             {typeof user.puzzleRating === 'number' && (
-              <p style={{ fontSize: '0.74rem', color: 'var(--text-on-hero-muted)', opacity: 0.85, marginTop: 3 }}>
+              <p style={{ fontSize: '0.74rem', color: 'var(--text-on-hero-muted)', opacity: 0.9, marginTop: 3 }}>
                 {es
                   ? `Rating táctico de calibración: ${user.puzzleRating}`
                   : `Placement puzzle rating: ${user.puzzleRating}`}
@@ -307,32 +358,32 @@ export const ProfileSurface: React.FC = () => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
               gap: 10,
               width: '100%',
             }}
           >
-            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)' }}>
-              <div style={{ fontSize: '0.68rem', opacity: 0.78, fontWeight: 700 }}>
+            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)', minWidth: 0 }}>
+              <div style={{ fontSize: '0.68rem', opacity: 0.82, fontWeight: 700 }}>
                 {es ? 'GANADAS' : 'WINS'}
               </div>
-              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--eq-gold-400)' }}>
+              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--eq-gold-400)' }}>
                 {user.wins}
               </div>
             </div>
-            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)' }}>
-              <div style={{ fontSize: '0.68rem', opacity: 0.78, fontWeight: 700 }}>
+            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)', minWidth: 0 }}>
+              <div style={{ fontSize: '0.68rem', opacity: 0.82, fontWeight: 700 }}>
                 {es ? 'TABLAS' : 'DRAWS'}
               </div>
-              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 800 }}>
+              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 700 }}>
                 {user.draws}
               </div>
             </div>
-            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)' }}>
-              <div style={{ fontSize: '0.68rem', opacity: 0.78, fontWeight: 700 }}>
+            <div style={{ padding: 10, borderRadius: 14, background: 'rgba(255,255,255,0.1)', minWidth: 0 }}>
+              <div style={{ fontSize: '0.68rem', opacity: 0.82, fontWeight: 700 }}>
                 {es ? 'DERROTAS' : 'LOSSES'}
               </div>
-              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 800 }}>
+              <div className="eq-mono" style={{ fontSize: '1.2rem', fontWeight: 700 }}>
                 {user.losses}
               </div>
             </div>
@@ -343,236 +394,337 @@ export const ProfileSurface: React.FC = () => {
         <div className="eq-col-7 eq-card eq-stack">
           <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div className="eq-row" style={{ gap: 8 }}>
-              <Trophy size={18} color="var(--eq-gold-600)" />
-              <h3 style={{ fontSize: '1.08rem' }}>
+              <Trophy size={18} color="var(--text-gold)" aria-hidden="true" />
+              <h2 style={{ fontSize: '1.08rem' }}>
                 {boardTab === 'pvp'
                   ? es
-                    ? 'Ranking PvP Verificado'
-                    : 'Verified PvP Rankings'
+                    ? 'Ranking PvP verificado'
+                    : 'Verified PvP rankings'
                   : t(user.locale, 'weeklyLeague')}
-              </h3>
+              </h2>
             </div>
 
             <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`eq-pill ${boardTab === 'weekly' ? 'eq-pill--active' : ''}`}
-                style={{ padding: '4px 10px', fontSize: '0.72rem' }}
-                onClick={() => setBoardTab('weekly')}
+              <div
+                role="tablist"
+                aria-label={t(user.locale, 'leaderboard')}
+                className="eq-row"
+                style={{ gap: 6 }}
               >
-                <Trophy size={12} /> {es ? 'Semanal' : 'Weekly'}
-              </button>
-              <button
-                type="button"
-                className={`eq-pill ${boardTab === 'pvp' ? 'eq-pill--active' : ''}`}
-                style={{ padding: '4px 10px', fontSize: '0.72rem' }}
-                onClick={() => setBoardTab('pvp')}
-              >
-                <Swords size={12} /> PvP
-              </button>
+                <button
+                  id="profile-lb-tab-weekly"
+                  type="button"
+                  role="tab"
+                  aria-selected={boardTab === 'weekly'}
+                  aria-controls="profile-lb-panel"
+                  className={`eq-pill ${boardTab === 'weekly' ? 'eq-pill--active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                  onClick={() => setBoardTab('weekly')}
+                >
+                  <Trophy size={12} aria-hidden="true" /> {es ? 'Semanal' : 'Weekly'}
+                </button>
+                <button
+                  id="profile-lb-tab-pvp"
+                  type="button"
+                  role="tab"
+                  aria-selected={boardTab === 'pvp'}
+                  aria-controls="profile-lb-panel"
+                  className={`eq-pill ${boardTab === 'pvp' ? 'eq-pill--active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                  onClick={() => setBoardTab('pvp')}
+                >
+                  <Swords size={12} aria-hidden="true" /> PvP
+                </button>
+              </div>
               <span className="eq-badge eq-badge--gold">
                 {usingCloudBoard ? (
                   <>
-                    <Cloud size={11} /> {es ? 'Global' : 'Global'}
+                    <Cloud size={11} aria-hidden="true" /> Global
                     {cloudBoardWeek && boardTab === 'weekly' ? ` · ${cloudBoardWeek}` : ''}
                   </>
                 ) : (
                   <>
-                    <Globe size={11} /> {es ? 'Local' : 'Local'}
+                    <Globe size={11} aria-hidden="true" /> Local
                   </>
                 )}
               </span>
             </div>
           </div>
 
-          {loadingBoard ? (
-            <div
-              className="eq-card eq-card--subtle"
-              style={{ textAlign: 'center', padding: 24, fontSize: '0.84rem', color: 'var(--text-muted)' }}
-            >
-              {es ? 'Cargando clasificación…' : 'Loading leaderboard…'}
-            </div>
-          ) : displayRows.length === 0 ? (
-            <div
-              className="eq-card eq-card--subtle eq-stack-sm"
-              style={{ textAlign: 'center', padding: 24, alignItems: 'center' }}
-            >
-              <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                {boardTab === 'pvp'
-                  ? es
-                    ? 'Aún no hay partidas PvP clasificatorias registradas. ¡Invita a un amigo en Arena → Online Amigo para inaugurar el ranking!'
-                    : 'No verified PvP matches recorded yet. Invite a friend in Arena → Online Friend to claim #1!'
-                  : es
-                    ? 'Aún no hay check-ins esta semana. Inicia sesión con Google y sincroniza tu progreso para aparecer primero.'
-                    : 'No weekly check-ins yet this week. Sign in with Google below and check in to take #1!'}
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Podium */}
-              {top3.length > 0 && (
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: `repeat(${top3.length}, 1fr)`,
-                    gap: 10,
-                    alignItems: 'end',
-                    paddingTop: 10,
-                  }}
-                >
-                  {top3.map((entry, idx) => {
-                    const rank =
-                      top3.length === 3
-                        ? idx === 0
-                          ? 2
-                          : idx === 1
-                            ? 1
-                            : 3
-                        : idx + 1;
-                    const isFirst = rank === 1;
-                    return (
-                      <div
-                        key={entry.id}
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: isFirst ? '16px 8px' : '12px 8px',
-                          borderRadius: 18,
-                          background: entry.isUser
-                            ? 'var(--bg-highlight-row)'
-                            : 'var(--bg-surface-subtle)',
-                          border: isFirst
-                            ? '1.5px solid var(--eq-gold-500)'
-                            : '1px solid transparent',
-                          transform: isFirst && top3.length === 3 ? 'translateY(-6px)' : undefined,
-                        }}
-                      >
-                        <div style={{ position: 'relative' }}>
-                          <div
-                            style={{
-                              width: isFirst ? 54 : 44,
-                              height: isFirst ? 54 : 44,
-                              borderRadius: '50%',
-                              background: entry.isUser
-                                ? 'var(--eq-forest-700)'
-                                : 'var(--eq-forest-600)',
-                              color: '#ffffff',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontWeight: 800,
-                              fontSize: isFirst ? '1rem' : '0.84rem',
-                            }}
-                          >
-                            {entry.initials}
-                          </div>
-                          <span
-                            className="eq-mono"
-                            style={{
-                              position: 'absolute',
-                              bottom: -3,
-                              right: -4,
-                              width: 22,
-                              height: 22,
-                              borderRadius: '50%',
-                              background: 'var(--eq-gold-500)',
-                              color: '#1a2c24',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontSize: '0.72rem',
-                              fontWeight: 800,
-                              border: '2px solid var(--bg-surface)',
-                            }}
-                          >
-                            {rank}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            fontWeight: 700,
-                            fontSize: '0.8rem',
-                            textAlign: 'center',
-                            color: entry.isUser
-                              ? 'var(--text-highlight-row)'
-                              : 'var(--text-primary)',
-                          }}
-                        >
-                          {entry.name}
-                          {entry.tag && (
-                            <span
-                              className="eq-mono"
-                              style={{ display: 'block', fontSize: '0.68rem', opacity: 0.72 }}
-                            >
-                              #{entry.tag}
-                            </span>
-                          )}
-                        </div>
-                        <span className="eq-badge eq-badge--forest eq-mono">
-                          {boardTab === 'pvp' ? `${entry.rating} ELO` : `${entry.xp} XP`}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Ranks 4+ */}
-              <div className="eq-stack-sm" style={{ gap: 6 }}>
-                {rest.map((entry, idx) => (
+          <div
+            id="profile-lb-panel"
+            role="tabpanel"
+            aria-labelledby={
+              boardTab === 'weekly' ? 'profile-lb-tab-weekly' : 'profile-lb-tab-pvp'
+            }
+            className="eq-stack"
+          >
+            {loadingBoard ? (
+              <div
+                className="eq-stack-sm"
+                role="status"
+                aria-label={es ? 'Cargando clasificación' : 'Loading leaderboard'}
+              >
+                {[0, 1, 2, 3].map((row) => (
                   <div
-                    key={entry.id}
+                    key={row}
                     className="eq-row-between"
                     style={{
-                      padding: '9px 12px',
+                      padding: '10px 12px',
                       borderRadius: 12,
-                      background: entry.isUser
-                        ? 'var(--bg-highlight-row)'
-                        : 'var(--bg-surface-subtle)',
-                      fontSize: '0.84rem',
-                      color: entry.isUser
-                        ? 'var(--text-highlight-row)'
-                        : 'var(--text-primary)',
+                      background: 'var(--bg-surface-subtle)',
+                      gap: 12,
                     }}
                   >
-                    <div className="eq-row" style={{ gap: 10 }}>
+                    <div className="eq-row" style={{ gap: 10, flex: 1 }}>
                       <span
-                        className="eq-mono"
-                        style={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: '50%',
-                          background: 'var(--eq-gold-500)',
-                          color: '#1a2c24',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '0.72rem',
-                          fontWeight: 800,
-                        }}
-                      >
-                        {idx + 4}
-                      </span>
-                      <span style={{ fontWeight: entry.isUser ? 800 : 600 }}>
-                        {entry.name}
-                        {entry.tag ? (
-                          <span className="eq-mono" style={{ fontSize: '0.74rem', opacity: 0.7, marginLeft: 4 }}>
-                            #{entry.tag}
-                          </span>
-                        ) : null}{' '}
-                        {entry.isUser ? (es ? '(Tú)' : '(You)') : ''}
-                      </span>
+                        className="eq-skeleton eq-skeleton--circle"
+                        style={{ width: 28, height: 28, flexShrink: 0 }}
+                      />
+                      <span
+                        className="eq-skeleton eq-skeleton--text"
+                        style={{ maxWidth: 160 }}
+                      />
                     </div>
-                    <span className="eq-mono" style={{ fontWeight: 700 }}>
-                      {boardTab === 'pvp' ? `${entry.rating} ELO` : `${entry.xp} XP`}
-                    </span>
+                    <span
+                      className="eq-skeleton eq-skeleton--text"
+                      style={{ width: 64, flexShrink: 0 }}
+                    />
                   </div>
                 ))}
               </div>
-            </>
-          )}
+            ) : displayRows.length === 0 ? (
+              <div className="eq-empty-state">
+                <div className="eq-empty-state-icon">
+                  {boardTab === 'pvp' ? (
+                    <Swords size={22} aria-hidden="true" />
+                  ) : (
+                    <Trophy size={22} aria-hidden="true" />
+                  )}
+                </div>
+                <div className="eq-empty-state-title">
+                  {boardTab === 'pvp'
+                    ? es
+                      ? 'Aún no hay partidas PvP verificadas'
+                      : 'No verified PvP matches yet'
+                    : es
+                      ? 'Aún no hay registros esta semana'
+                      : 'No weekly check-ins yet'}
+                </div>
+                <div className="eq-empty-state-desc">
+                  {boardTab === 'pvp'
+                    ? es
+                      ? 'Crea una sala en vivo en la Arena para retar a un amigo y estrenar la clasificación.'
+                      : 'Create a live match room in Arena to challenge a friend and claim #1.'
+                    : es
+                      ? 'Completa un módulo en la Academia o sincroniza tu progreso con Google debajo para abrir la liga.'
+                      : 'Complete a module in Academy or sync your progress with Google below to open the league.'}
+                </div>
+                <div className="eq-empty-state-actions">
+                  {boardTab === 'pvp' ? (
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--primary eq-btn--sm"
+                      onClick={() => openArenaWithIntent({ tab: 'online' })}
+                    >
+                      <Swords size={14} aria-hidden="true" />
+                      {t(user.locale, 'homeChallengeFriend')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--primary eq-btn--sm"
+                      onClick={() => navigate('learn')}
+                    >
+                      {t(user.locale, 'continuePath')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Podium */}
+                {top3.length > 0 && (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${top3.length}, minmax(0, 1fr))`,
+                      gap: 8,
+                      alignItems: 'end',
+                      paddingTop: 10,
+                    }}
+                  >
+                    {top3.map((entry, idx) => {
+                      const rank =
+                        top3.length === 3
+                          ? idx === 0
+                            ? 2
+                            : idx === 1
+                              ? 1
+                              : 3
+                          : idx + 1;
+                      const isFirst = rank === 1;
+                      return (
+                        <div
+                          key={entry.id}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: isFirst ? '14px 6px' : '11px 6px',
+                            borderRadius: 18,
+                            minWidth: 0,
+                            overflow: 'hidden',
+                            background: entry.isUser
+                              ? 'var(--bg-highlight-row)'
+                              : 'var(--bg-surface-subtle)',
+                            border: isFirst
+                              ? '1.5px solid var(--eq-gold-500)'
+                              : '1px solid transparent',
+                            transform: isFirst && top3.length === 3 ? 'translateY(-6px)' : undefined,
+                          }}
+                        >
+                          <div style={{ position: 'relative' }}>
+                            <div
+                              style={{
+                                width: isFirst ? 50 : 42,
+                                height: isFirst ? 50 : 42,
+                                borderRadius: '50%',
+                                background: entry.isUser
+                                  ? 'var(--accent-primary)'
+                                  : 'var(--eq-forest-600)',
+                                color: '#ffffff',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 700,
+                                fontSize: isFirst ? '0.96rem' : '0.82rem',
+                              }}
+                            >
+                              {entry.initials}
+                            </div>
+                            <span
+                              className="eq-mono"
+                              style={{
+                                position: 'absolute',
+                                bottom: -3,
+                                right: -4,
+                                width: 22,
+                                height: 22,
+                                borderRadius: '50%',
+                                background: 'var(--eq-gold-500)',
+                                color: 'var(--text-on-gold)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                border: '2px solid var(--bg-surface)',
+                              }}
+                            >
+                              {rank}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              fontWeight: 700,
+                              fontSize: '0.78rem',
+                              textAlign: 'center',
+                              maxWidth: '100%',
+                              overflowWrap: 'anywhere',
+                              wordBreak: 'break-word',
+                              color: entry.isUser
+                                ? 'var(--text-highlight-row)'
+                                : 'var(--text-primary)',
+                            }}
+                          >
+                            {entry.name}
+                            {entry.tag && (
+                              <span
+                                className="eq-mono"
+                                style={{ display: 'block', fontSize: '0.68rem', opacity: 0.78 }}
+                              >
+                                #{entry.tag}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className="eq-badge eq-badge--forest eq-mono"
+                            style={{ maxWidth: '100%', fontSize: '0.68rem', padding: '3px 7px' }}
+                          >
+                            {boardTab === 'pvp' ? `${entry.rating} Elo` : `${entry.xp} XP`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Ranks 4+ */}
+                <div className="eq-stack-sm" style={{ gap: 6 }}>
+                  {rest.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="eq-row-between"
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 12,
+                        background: entry.isUser
+                          ? 'var(--bg-highlight-row)'
+                          : 'var(--bg-surface-subtle)',
+                        fontSize: '0.84rem',
+                        color: entry.isUser
+                          ? 'var(--text-highlight-row)'
+                          : 'var(--text-primary)',
+                        gap: 8,
+                      }}
+                    >
+                      <div className="eq-row" style={{ gap: 10, minWidth: 0 }}>
+                        <span
+                          className="eq-mono"
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            background: 'var(--eq-gold-500)',
+                            color: 'var(--text-on-gold)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {idx + 4}
+                        </span>
+                        <span
+                          style={{
+                            fontWeight: entry.isUser ? 700 : 600,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {entry.name}
+                          {entry.tag ? (
+                            <span className="eq-mono" style={{ fontSize: '0.74rem', opacity: 0.75, marginLeft: 4 }}>
+                              #{entry.tag}
+                            </span>
+                          ) : null}
+                          {entry.isUser ? (es ? ' (Tú)' : ' (You)') : ''}
+                        </span>
+                      </div>
+                      <span className="eq-mono" style={{ fontWeight: 700, flexShrink: 0 }}>
+                        {boardTab === 'pvp' ? `${entry.rating} Elo` : `${entry.xp} XP`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -585,28 +737,34 @@ export const ProfileSurface: React.FC = () => {
       {/* Analytics Row: Skill Radar + ELO Progression + Achievements */}
       <div className="eq-grid-12">
         <div className="eq-col-6 eq-card">
-          <h3 style={{ fontSize: '1.08rem', marginBottom: 12 }}>
+          <h2 style={{ fontSize: '1.08rem', marginBottom: 12 }}>
             {t(user.locale, 'skillRadar')}
-          </h3>
+          </h2>
           <RadarChart skills={user.skills} locale={user.locale} />
         </div>
 
         <div className="eq-col-6 eq-stack">
           <div className="eq-card">
             <div className="eq-row-between" style={{ marginBottom: 8 }}>
-              <h3 style={{ fontSize: '1.08rem' }}>{t(user.locale, 'eloProgress')}</h3>
+              <h2 style={{ fontSize: '1.08rem' }}>{t(user.locale, 'eloProgress')}</h2>
               <span className="eq-badge eq-badge--forest eq-mono">
-                {user.elo} ELO
+                {user.elo} Elo
               </span>
             </div>
-            <EloChart values={user.eloHistory} />
+            <EloChart values={user.eloHistory} locale={user.locale} />
           </div>
 
           <div className="eq-card">
-            <h3 style={{ fontSize: '1.08rem', marginBottom: 12 }}>
-              {es ? 'Insignias Desbloqueadas' : 'Achievements'}
-            </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            <h2 style={{ fontSize: '1.08rem', marginBottom: 12 }}>
+              {es ? 'Insignias desbloqueadas' : 'Achievements'}
+            </h2>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))',
+                gap: 8,
+              }}
+            >
               {achievements.map((a) => (
                 <div
                   key={a.label}
@@ -614,18 +772,23 @@ export const ProfileSurface: React.FC = () => {
                   style={{
                     padding: 12,
                     textAlign: 'center',
-                    opacity: a.unlocked ? 1 : 0.45,
+                    minWidth: 0,
+                    opacity: a.unlocked ? 1 : 0.72,
                     border: a.unlocked
                       ? '1px solid var(--eq-gold-500)'
-                      : '1px solid transparent',
+                      : '1px dashed var(--border-subtle)',
+                    color: a.unlocked ? 'var(--text-primary)' : 'var(--text-muted)',
                   }}
                 >
                   <Award
                     size={22}
-                    color={a.unlocked ? 'var(--eq-gold-600)' : 'var(--text-muted)'}
+                    aria-hidden="true"
+                    color={a.unlocked ? 'var(--text-gold)' : 'var(--text-muted)'}
                     style={{ margin: '0 auto 4px' }}
                   />
-                  <div style={{ fontSize: '0.74rem', fontWeight: 700 }}>{a.label}</div>
+                  <div style={{ fontSize: '0.74rem', fontWeight: 700, overflowWrap: 'anywhere' }}>
+                    {a.label}
+                  </div>
                 </div>
               ))}
             </div>
@@ -636,20 +799,33 @@ export const ProfileSurface: React.FC = () => {
       {/* Recent Matches Archive (Re-open in Stockfish 19 Lab!) */}
       <div className="eq-card eq-stack">
         <div className="eq-row-between">
-          <h3 style={{ fontSize: '1.12rem' }}>{t(user.locale, 'recentMatches')}</h3>
+          <h2 style={{ fontSize: '1.12rem' }}>{t(user.locale, 'recentMatches')}</h2>
           <span className="eq-badge eq-badge--forest eq-mono">
             {user.gameArchive.length}
           </span>
         </div>
 
         {user.gameArchive.length === 0 ? (
-          <div
-            className="eq-card eq-card--subtle"
-            style={{ textAlign: 'center', padding: 24, fontSize: '0.88rem', color: 'var(--text-secondary)' }}
-          >
-            {es
-              ? 'Juega tu primera partida en Arena IA para guardarla y analizarla aquí con Stockfish 19.'
-              : 'Play your first match in Arena to archive and review it here with Stockfish 19.'}
+          <div className="eq-empty-state">
+            <div className="eq-empty-state-icon">
+              <Swords size={22} aria-hidden="true" />
+            </div>
+            <div className="eq-empty-state-title">
+              {t(user.locale, 'profileEmptyHistoryTitle')}
+            </div>
+            <div className="eq-empty-state-desc">
+              {t(user.locale, 'profileEmptyHistoryBody')}
+            </div>
+            <div className="eq-empty-state-actions">
+              <button
+                type="button"
+                className="eq-btn eq-btn--primary eq-btn--sm"
+                onClick={() => openArenaWithIntent({ tab: 'setup' })}
+              >
+                <Swords size={14} aria-hidden="true" />
+                {t(user.locale, 'profilePlayFirstGame')}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="eq-stack-sm">
@@ -659,7 +835,7 @@ export const ProfileSurface: React.FC = () => {
                 className="eq-card eq-card--subtle eq-row-between"
                 style={{ padding: '12px 16px', flexWrap: 'wrap', gap: 10 }}
               >
-                <div className="eq-row" style={{ gap: 12 }}>
+                <div className="eq-row" style={{ gap: 12, minWidth: 0 }}>
                   <span
                     className="eq-badge"
                     style={{
@@ -671,18 +847,22 @@ export const ProfileSurface: React.FC = () => {
                             : 'var(--text-muted)',
                       color: '#ffffff',
                       textTransform: 'uppercase',
+                      flexShrink: 0,
                     }}
                   >
-                    {g.result}
+                    {formatGameResult(g.result, user.locale)}
                   </span>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.9rem', overflowWrap: 'anywhere' }}>
                       {g.opponentName} · {g.timeControlLabel}
                     </div>
                     <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                      {g.termination} · {g.movesCount} plies · {g.accuracy}%{' '}
-                      {t(user.locale, 'accuracy')} ·{' '}
-                      {new Date(g.playedAt).toLocaleDateString()}
+                      {g.termination} · {g.movesCount}{' '}
+                      {g.movesCount === 1
+                        ? t(user.locale, 'plyLabel')
+                        : t(user.locale, 'pliesLabel')}{' '}
+                      · {g.accuracy}% {t(user.locale, 'accuracy')} ·{' '}
+                      {new Date(g.playedAt).toLocaleDateString(user.locale)}
                     </div>
                   </div>
                 </div>
@@ -694,7 +874,7 @@ export const ProfileSurface: React.FC = () => {
                     openArenaWithIntent({ tab: 'analysis', pgn: g.pgn })
                   }
                 >
-                  <Microscope size={14} />
+                  <Microscope size={14} aria-hidden="true" />
                   {t(user.locale, 'reviewGame')}
                 </button>
               </div>
@@ -705,32 +885,35 @@ export const ProfileSurface: React.FC = () => {
 
       {/* App Settings, PWA Status & Data Portability */}
       <div className="eq-card eq-stack">
-        <h3 style={{ fontSize: '1.12rem' }}>{t(user.locale, 'settings')}</h3>
+        <h2 style={{ fontSize: '1.12rem' }}>{t(user.locale, 'settings')}</h2>
 
         <div className="eq-grid-2">
-          {/* Appearance & Language */}
+          {/* Appearance, Language, Board & Audio */}
           <div className="eq-card eq-card--subtle eq-stack-sm">
             <div className="eq-display-kicker">
-              {es ? 'Apariencia e Idioma' : 'Appearance & Language'}
+              {t(user.locale, 'themeLabel')} & {t(user.locale, 'languageLabel')}
             </div>
-            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`eq-pill ${user.appTheme === 'light' ? 'eq-pill--active' : ''}`}
-                onClick={() => setAppTheme('light')}
-              >
-                {es ? 'Editorial Claro' : 'Editorial Light'}
-              </button>
-              <button
-                type="button"
-                className={`eq-pill ${user.appTheme === 'dark' ? 'eq-pill--active' : ''}`}
-                onClick={() => setAppTheme('dark')}
-              >
-                {es ? 'Obsidian Oscuro' : 'Obsidian Dark'}
-              </button>
+            <div
+              className="eq-row"
+              style={{ gap: 8, flexWrap: 'wrap' }}
+              role="group"
+              aria-label={t(user.locale, 'themeLabel')}
+            >
+              {themeOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={user.appTheme === opt.value}
+                  className={`eq-pill ${user.appTheme === opt.value ? 'eq-pill--active' : ''}`}
+                  onClick={() => setAppTheme(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
               <button
                 type="button"
                 className="eq-pill"
+                aria-label={t(user.locale, 'switchLanguage')}
                 onClick={() => setLocale(user.locale === 'en' ? 'es' : 'en')}
               >
                 {user.locale === 'en' ? 'English (EN)' : 'Español (ES)'}
@@ -738,18 +921,25 @@ export const ProfileSurface: React.FC = () => {
             </div>
 
             <div className="eq-display-kicker" style={{ marginTop: 6 }}>
-              {es ? 'Color del Tablero' : 'Board Theme'}
+              {t(user.locale, 'boardThemeLabel')}
             </div>
-            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div
+              className="eq-row"
+              style={{ gap: 8, flexWrap: 'wrap' }}
+              role="group"
+              aria-label={t(user.locale, 'boardThemeLabel')}
+            >
               {BOARD_SWATCHES.map((sw) => (
                 <button
                   key={sw.id}
                   type="button"
+                  aria-pressed={user.boardTheme === sw.id}
                   className={`eq-pill ${user.boardTheme === sw.id ? 'eq-pill--forest' : ''}`}
                   style={{ padding: '6px 12px' }}
                   onClick={() => setBoardTheme(sw.id)}
                 >
                   <span
+                    aria-hidden="true"
                     style={{
                       width: 14,
                       height: 14,
@@ -758,48 +948,74 @@ export const ProfileSurface: React.FC = () => {
                       border: '1px solid rgba(0,0,0,0.2)',
                     }}
                   />
-                  {sw.label}
+                  {t(user.locale, sw.labelKey)}
                 </button>
               ))}
             </div>
 
-            <label className="eq-row" style={{ fontSize: '0.84rem', fontWeight: 600, marginTop: 4, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={user.showCoordinates}
-                onChange={(e) =>
-                  updateUser((prev) => ({
-                    ...prev,
-                    showCoordinates: e.target.checked,
-                  }))
-                }
-              />
-              {es ? 'Mostrar coordenadas (a-h, 1-8)' : 'Show board coordinates (a-h, 1-8)'}
-            </label>
+            <div className="eq-stack-sm" style={{ gap: 4, marginTop: 4 }}>
+              <label className="eq-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={user.showCoordinates}
+                  onChange={(e) =>
+                    updateUser((prev) => ({
+                      ...prev,
+                      showCoordinates: e.target.checked,
+                    }))
+                  }
+                />
+                <span className="eq-switch-track" aria-hidden="true" />
+                <span>{t(user.locale, 'profileShowCoordinates')} (a-h, 1-8)</span>
+              </label>
+
+              <label className="eq-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={user.soundEnabled}
+                  onChange={() => toggleSound()}
+                />
+                <span className="eq-switch-track" aria-hidden="true" />
+                <span>
+                  {t(user.locale, 'soundLabel')} (
+                  {user.soundEnabled ? t(user.locale, 'soundOn') : t(user.locale, 'soundOff')})
+                </span>
+              </label>
+            </div>
           </div>
 
           {/* PWA & Engine Runtime Diagnostics */}
           <div className="eq-card eq-card--subtle eq-stack-sm">
             <div className="eq-display-kicker">
-              {es ? 'Estado App & Motor Local' : 'PWA & Local Engine Status'}
+              {es ? 'Estado de la app y motor local' : 'PWA & local engine status'}
             </div>
             <div className="eq-row" style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-              <Cpu size={16} color="var(--eq-best)" />
-              Stockfish 19 WASM: {engineStatus.toUpperCase()}
+              <Cpu
+                size={16}
+                color={engineStatus === 'error' ? 'var(--text-danger)' : 'var(--text-accent)'}
+                aria-hidden="true"
+              />
+              <span>{engineStatusLabel}</span>
             </div>
             <div className="eq-row" style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-              <ShieldCheck size={16} color="var(--eq-best)" />
-              {pwa.isOnline
-                ? es
-                  ? 'Conectado · Caché offline activa'
-                  : 'Online · Offline precache active'
-                : t(user.locale, 'offlineMode')}
+              <ShieldCheck
+                size={16}
+                color={
+                  pwa.offlineReady || !pwa.isOnline
+                    ? 'var(--text-accent)'
+                    : 'var(--text-muted)'
+                }
+                aria-hidden="true"
+              />
+              <span>{offlineStatusLabel}</span>
             </div>
             <div className="eq-row" style={{ fontSize: '0.84rem', fontWeight: 600 }}>
               {pwa.isInstalled ? (
                 <>
-                  <CheckCircle2 size={16} color="var(--eq-best)" />
-                  {t(user.locale, 'installed')}
+                  <CheckCircle2 size={16} color="var(--text-accent)" aria-hidden="true" />
+                  <span>{t(user.locale, 'installed')}</span>
                 </>
               ) : (
                 <button
@@ -807,7 +1023,7 @@ export const ProfileSurface: React.FC = () => {
                   className="eq-btn eq-btn--coral eq-btn--sm"
                   onClick={() => void triggerPwaInstall()}
                 >
-                  <Smartphone size={15} />
+                  <Smartphone size={15} aria-hidden="true" />
                   {t(user.locale, 'installApp')}
                 </button>
               )}
@@ -822,7 +1038,7 @@ export const ProfileSurface: React.FC = () => {
             className="eq-btn eq-btn--outline eq-btn--sm"
             onClick={handleDownloadBackup}
           >
-            <Download size={15} /> {t(user.locale, 'exportBackup')}
+            <Download size={15} aria-hidden="true" /> {t(user.locale, 'exportBackup')}
           </button>
 
           <button
@@ -830,7 +1046,7 @@ export const ProfileSurface: React.FC = () => {
             className="eq-btn eq-btn--outline eq-btn--sm"
             onClick={() => fileInputRef.current?.click()}
           >
-            <Upload size={15} /> {t(user.locale, 'importBackup')}
+            <Upload size={15} aria-hidden="true" /> {t(user.locale, 'importBackup')}
           </button>
           <input
             ref={fileInputRef}
@@ -845,7 +1061,7 @@ export const ProfileSurface: React.FC = () => {
             className="eq-btn eq-btn--danger eq-btn--sm"
             onClick={() => setConfirmResetOpen(true)}
           >
-            <Trash2 size={15} /> {t(user.locale, 'resetProgress')}
+            <Trash2 size={15} aria-hidden="true" /> {t(user.locale, 'resetProgress')}
           </button>
         </div>
 
@@ -860,26 +1076,28 @@ export const ProfileSurface: React.FC = () => {
           }}
         >
           <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
+            <a
+              href={privacyHref}
               className="eq-btn eq-btn--ghost eq-btn--sm"
-              onClick={() => openLegal('privacy')}
+              style={{ textDecoration: 'none' }}
+              onClick={(e) => handleLegalAnchorClick(e, 'privacy')}
             >
-              <ShieldCheck size={14} /> {es ? 'Política de Privacidad' : 'Privacy Policy'}
-            </button>
-            <button
-              type="button"
+              <ShieldCheck size={14} aria-hidden="true" /> {t(user.locale, 'profilePrivacyPolicy')}
+            </a>
+            <a
+              href={termsHref}
               className="eq-btn eq-btn--ghost eq-btn--sm"
-              onClick={() => openLegal('terms')}
+              style={{ textDecoration: 'none' }}
+              onClick={(e) => handleLegalAnchorClick(e, 'terms')}
             >
-              <FileText size={14} /> {es ? 'Términos de Servicio' : 'Terms of Service'}
-            </button>
+              <FileText size={14} aria-hidden="true" /> {t(user.locale, 'profileTermsOfService')}
+            </a>
             <button
               type="button"
               className="eq-btn eq-btn--ghost eq-btn--sm"
               onClick={() => openLegal('licenses')}
             >
-              <Scale size={14} /> {es ? 'Licencias (Stockfish GPLv3)' : 'Licenses (Stockfish GPLv3)'}
+              <Scale size={14} aria-hidden="true" /> {t(user.locale, 'profileOpenSourceLicenses')}
             </button>
           </div>
           <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
@@ -892,13 +1110,12 @@ export const ProfileSurface: React.FC = () => {
       <Modal
         open={confirmResetOpen}
         onClose={() => setConfirmResetOpen(false)}
-        title={es ? '¿Reiniciar todo el progreso?' : 'Reset all local progress?'}
+        title={t(user.locale, 'confirmResetTitle')}
+        closeLabel={t(user.locale, 'modalClose')}
       >
         <div className="eq-stack">
           <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-            {es
-              ? 'Esto borrará tu historial de partidas, ELO, tarjetas SRS y logros guardados en este dispositivo. Exporta un respaldo antes si quieres conservarlos.'
-              : 'This clears your local game archive, ELO history, SM-2 cards, and badges on this device. Export a backup first if you want to keep them.'}
+            {t(user.locale, 'confirmResetBody')}
           </p>
           <div className="eq-row" style={{ gap: 10 }}>
             <button
@@ -907,7 +1124,7 @@ export const ProfileSurface: React.FC = () => {
               style={{ flex: 1 }}
               onClick={() => setConfirmResetOpen(false)}
             >
-              {es ? 'Cancelar' : 'Cancel'}
+              {t(user.locale, 'cancel')}
             </button>
             <button
               type="button"
@@ -918,7 +1135,7 @@ export const ProfileSurface: React.FC = () => {
                 setConfirmResetOpen(false);
               }}
             >
-              {es ? 'Sí, Reiniciar' : 'Yes, Reset'}
+              {es ? 'Restablecer progreso' : 'Reset all progress'}
             </button>
           </div>
         </div>

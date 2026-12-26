@@ -1,42 +1,86 @@
 import React, { useState } from 'react';
 import { Download, RefreshCw, Share, Smartphone, WifiOff, X } from 'lucide-react';
-import { pwaManager } from '../core/pwa/PwaManager';
 import { t } from '../core/i18n/translations';
+import { pwaManager } from '../core/pwa/PwaManager';
 import { Modal } from '../design-system/components/Modal';
 import { useApp } from '../state/AppContext';
 
-export const PwaInstallBanner: React.FC = () => {
+const DISMISS_STORAGE_KEY = 'eloquest_pwa_install_dismissed_until';
+const DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isInstallPromoDismissed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(DISMISS_STORAGE_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    return Number.isFinite(until) && Date.now() < until;
+  } catch {
+    return false;
+  }
+}
+
+function persistInstallPromoDismissal(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      DISMISS_STORAGE_KEY,
+      String(Date.now() + DISMISS_COOLDOWN_MS),
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+}
+
+interface PwaInstallBannerProps {
+  showInstallPromo?: boolean;
+}
+
+export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
+  showInstallPromo = true,
+}) => {
   const { user, pwa, triggerPwaInstall, installGuideOpen, setInstallGuideOpen } =
     useApp();
-  const [dismissed, setDismissed] = useState(false);
-  const es = user.locale === 'es';
+  const [dismissed, setDismissed] = useState<boolean>(() => isInstallPromoDismissed());
+
+  const locale = user.locale;
+  const es = locale === 'es';
+
+  const handleDismissInstallPromo = () => {
+    persistInstallPromoDismissal();
+    setDismissed(true);
+  };
+
+  const canShowInstallPromo =
+    showInstallPromo && user.onboarded && !pwa.isInstalled && !dismissed;
+
+  const isIosGuide = pwa.isIosSafari || pwa.isIosNonSafari;
 
   return (
     <>
       {/* Update Available Banner */}
       {pwa.updateAvailable && (
         <div
+          role="status"
+          aria-live="polite"
           className="eq-pwa-banner eq-animate-in"
           style={{
-            background: 'linear-gradient(135deg, var(--eq-coral-600), var(--eq-coral-500))',
+            background: 'linear-gradient(135deg, var(--bg-hero), var(--bg-hero-deep))',
+            border: '1px solid var(--border-on-hero)',
           }}
         >
-          <div className="eq-row">
-            <RefreshCw size={18} />
+          <div className="eq-row" style={{ gap: 10, minWidth: 0, flex: '1 1 220px' }}>
+            <RefreshCw size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
             <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>
-              {t(user.locale, 'updateReady')} —{' '}
-              {es
-                ? 'Hay una nueva versión de ELOQUEST lista.'
-                : 'A fresh version of ELOQUEST is ready.'}
+              {t(locale, 'updateReady')}. {t(locale, 'pwaUpdateBanner')}
             </span>
           </div>
           <button
             type="button"
-            className="eq-btn eq-btn--sm"
-            style={{ background: '#ffffff', color: '#1a2c24' }}
+            className="eq-btn eq-btn--coral eq-btn--sm"
             onClick={() => void pwaManager.applyUpdate()}
           >
-            {t(user.locale, 'updateNow')}
+            {t(locale, 'updateNow')}
           </button>
         </div>
       )}
@@ -44,24 +88,36 @@ export const PwaInstallBanner: React.FC = () => {
       {/* Offline Status Pill */}
       {!pwa.isOnline && (
         <div
+          role="status"
+          aria-live="polite"
           className="eq-card eq-card--subtle eq-row"
-          style={{ padding: '10px 16px', marginBottom: 16 }}
+          style={{
+            padding: '10px 16px',
+            marginBottom: 16,
+            border: '1px solid var(--border-subtle)',
+          }}
         >
-          <WifiOff size={16} color="var(--eq-inaccuracy)" />
-          <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-            {t(user.locale, 'offlineMode')} —{' '}
-            {es
-              ? 'Stockfish 19 y todos tus drills siguen activos localmente.'
-              : 'Stockfish 19 and all drills remain fully functional offline.'}
+          <WifiOff
+            size={16}
+            color="var(--text-warning)"
+            aria-hidden="true"
+            style={{ flexShrink: 0 }}
+          />
+          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+            {t(locale, 'offlineMode')}.{' '}
+            {pwa.offlineReady
+              ? t(locale, 'pwaOfflineActive')
+              : t(locale, 'pwaOfflineUnavailable')}
           </span>
         </div>
       )}
 
-      {/* Installable PWA Banner (directly from the website!) */}
-      {!pwa.isInstalled && !dismissed && (
+      {/* Dismissible Installable PWA Banner (7-day localStorage cooldown) */}
+      {canShowInstallPromo && (
         <div className="eq-pwa-banner eq-animate-in">
-          <div className="eq-row" style={{ gap: 12 }}>
+          <div className="eq-row" style={{ gap: 12, minWidth: 0, flex: '1 1 240px' }}>
             <div
+              aria-hidden="true"
               style={{
                 width: 40,
                 height: 40,
@@ -75,64 +131,86 @@ export const PwaInstallBanner: React.FC = () => {
             >
               <Smartphone size={20} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-                {es
-                  ? 'Instala ELOQUEST como App nativa'
-                  : 'Install ELOQUEST as a Native App'}
+                {t(locale, 'pwaInstallTitle')}
               </div>
-              <div style={{ fontSize: '0.78rem', opacity: 0.84 }}>
-                {es
-                  ? 'Juega contra Stockfish 19 100% sin conexión y a pantalla completa.'
-                  : 'Play Stockfish 19 & train tactics 100% offline in fullscreen.'}
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-on-hero-muted)' }}>
+                {t(locale, 'pwaInstallBody')}
               </div>
             </div>
           </div>
 
-          <div className="eq-row" style={{ gap: 8 }}>
+          <div className="eq-row" style={{ gap: 6, flexShrink: 0 }}>
             <button
               type="button"
               id="pwa-banner-install-btn"
               className="eq-btn eq-btn--coral eq-btn--sm"
               onClick={() => void triggerPwaInstall()}
             >
-              <Download size={15} />
-              {t(user.locale, 'installApp')}
+              <Download size={15} aria-hidden="true" />
+              {t(locale, 'pwaInstallAction')}
             </button>
             <button
               type="button"
-              aria-label="Dismiss install banner"
-              onClick={() => setDismissed(true)}
+              aria-label={t(locale, 'dismiss')}
+              onClick={handleDismissInstallPromo}
               style={{
-                color: 'rgba(255,255,255,0.75)',
-                padding: 6,
+                color: 'rgba(255,255,255,0.88)',
+                minWidth: 44,
+                minHeight: 44,
                 borderRadius: '50%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              <X size={16} />
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Guided Install Modal (for iOS Safari or when browser prompt is unavailable) */}
+      {/* Guided Install Modal (iOS Safari, iOS non-Safari, or Desktop/Firefox) */}
       <Modal
         open={installGuideOpen}
         onClose={() => setInstallGuideOpen(false)}
-        title={es ? 'Instalar ELOQUEST PWA' : 'Install ELOQUEST App'}
+        title={isIosGuide ? t(locale, 'pwaIosSafariTitle') : t(locale, 'pwaInstallTitle')}
+        closeLabel={t(locale, 'modalClose')}
       >
         <div className="eq-stack">
           <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
             {es
-              ? 'ELOQUEST es una Progressive Web App 100% local con Stockfish 19 integrado. Puedes instalarla directamente en tu dispositivo:'
-              : 'ELOQUEST is a 100% client-side Progressive Web App with built-in Stockfish 19. Install it directly from your browser:'}
+              ? 'ELOQUEST funciona sin conexión con Stockfish 19 integrado y sincronización opcional en la nube cuando vuelves a conectarte.'
+              : 'ELOQUEST is an offline-first chess academy with built-in Stockfish 19 and optional cloud sync when you are online.'}
           </p>
+
+          {pwa.isIosNonSafari && (
+            <div
+              className="eq-card eq-card--subtle"
+              style={{
+                padding: 12,
+                background: 'var(--bg-warning-subtle)',
+                border: '1px solid var(--text-warning)',
+                fontSize: '0.84rem',
+                color: 'var(--text-primary)',
+                fontWeight: 600,
+              }}
+            >
+              {t(locale, 'pwaIosOtherBrowserNote')}
+            </div>
+          )}
 
           <div className="eq-card eq-card--subtle eq-stack-sm" style={{ padding: 14 }}>
             <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>
-              {pwa.isIosSafari ? 'iOS Safari (iPhone / iPad)' : 'Chrome / Edge / Brave / Android'}
+              {isIosGuide
+                ? 'Safari (iPhone / iPad)'
+                : es
+                  ? 'Navegadores de escritorio y Android'
+                  : 'Desktop & Android browsers'}
             </div>
-            {pwa.isIosSafari ? (
+
+            {isIosGuide ? (
               <ol
                 style={{
                   margin: 0,
@@ -145,42 +223,20 @@ export const PwaInstallBanner: React.FC = () => {
                 }}
               >
                 <li>
-                  {es ? 'Toca el botón Compartir ' : 'Tap the Share icon '}
-                  <Share size={13} style={{ display: 'inline', verticalAlign: 'middle' }} />
-                  {es ? ' en la barra inferior de Safari.' : ' in Safari’s toolbar.'}
+                  {t(locale, 'pwaIosSafariStep1')}{' '}
+                  <Share
+                    size={13}
+                    aria-hidden="true"
+                    style={{ display: 'inline', verticalAlign: 'middle' }}
+                  />
                 </li>
-                <li>
-                  {es
-                    ? 'Selecciona "Añadir a pantalla de inicio".'
-                    : 'Tap "Add to Home Screen".'}
-                </li>
-                <li>
-                  {es ? 'Pulsa "Añadir" para abrir en modo app.' : 'Tap "Add" to launch in standalone mode.'}
-                </li>
+                <li>{t(locale, 'pwaIosSafariStep2')}</li>
+                <li>{t(locale, 'pwaIosSafariStep3')}</li>
               </ol>
             ) : (
-              <ol
-                style={{
-                  margin: 0,
-                  paddingLeft: 18,
-                  fontSize: '0.84rem',
-                  color: 'var(--text-secondary)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <li>
-                  {es
-                    ? 'Haz clic en el icono de instalación (⊕ o pantalla con flecha) en la barra de direcciones.'
-                    : 'Click the Install App icon in your browser’s address bar (or open the browser menu ⋮).'}
-                </li>
-                <li>
-                  {es
-                    ? 'Elige "Instalar ELOQUEST" para usarla offline como app nativa.'
-                    : 'Choose "Install ELOQUEST" to run fullscreen & offline.'}
-                </li>
-              </ol>
+              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                {t(locale, 'pwaDesktopGuide')}
+              </p>
             )}
           </div>
 
@@ -189,7 +245,7 @@ export const PwaInstallBanner: React.FC = () => {
             className="eq-btn eq-btn--primary eq-btn--full"
             onClick={() => setInstallGuideOpen(false)}
           >
-            {es ? 'Entendido' : 'Got it'}
+            {t(locale, 'dismiss')}
           </button>
         </div>
       </Modal>

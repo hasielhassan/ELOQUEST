@@ -14,7 +14,7 @@ import {
 import { ChessBoard } from '../components/ChessBoard';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { ChessRules } from '../core/chess/ChessRules';
-import { t } from '../core/i18n/translations';
+import { t, tf } from '../core/i18n/translations';
 import type {
   BoardArrow,
   MethodologyId,
@@ -24,7 +24,7 @@ import type {
   SquareBadge,
 } from '../core/storage/types';
 import { getDueCardIds, getMasteryPercent } from '../core/training/SrsScheduler';
-import academyBookImg from '../assets/academy-book.jpg';
+import academyBookImg from '../assets/academy-book.webp';
 import { Modal } from '../design-system/components/Modal';
 import { METHODOLOGIES } from '../data/methodologies';
 import { PUZZLE_BANK } from '../data/puzzles';
@@ -44,6 +44,7 @@ export const LearnSurface: React.FC = () => {
     user,
     learnIntent,
     clearLearnIntent,
+    ensureEngineReady,
     setMethodology,
     recordPuzzleResult,
     updateUser,
@@ -71,6 +72,7 @@ export const LearnSurface: React.FC = () => {
   const [locked, setLocked] = useState<boolean>(false);
   const [puzzleMistakes, setPuzzleMistakes] = useState<number>(0);
   const [totalMistakes, setTotalMistakes] = useState<number>(0);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState<boolean>(false);
   const [completionModal, setCompletionModal] = useState<{
     title: string;
     xp: number;
@@ -101,7 +103,9 @@ export const LearnSurface: React.FC = () => {
 
   const startSession = (next: ActiveSession) => {
     if (next.puzzles.length === 0) return;
+    void ensureEngineReady();
     soundEngine.play('success');
+    setConfirmLeaveOpen(false);
     setSession(next);
     setPuzzleIdx(0);
     setTotalMistakes(0);
@@ -142,7 +146,7 @@ export const LearnSurface: React.FC = () => {
       .filter((x): x is Puzzle => Boolean(x));
     startSession({
       id: 'srs_review',
-      title: es ? 'Sesión de Repetición Espaciada' : 'SM-2 Spaced Repetition',
+      title: es ? 'Sesión de repetición espaciada' : 'SM-2 spaced repetition',
       xpReward: list.length * 25,
       isRoadmapNode: false,
       puzzles: list,
@@ -169,6 +173,16 @@ export const LearnSurface: React.FC = () => {
     const startRules = new ChessRules(currentPuzzle.fen);
     const playerColor: PieceColor = startRules.turn();
     const progressPct = Math.round(((puzzleIdx + 1) / session.puzzles.length) * 100);
+    const hasStartedMoves =
+      puzzleIdx > 0 || moveStep > 0 || puzzleMistakes > 0 || totalMistakes > 0;
+
+    const handleBackClick = () => {
+      if (hasStartedMoves) {
+        setConfirmLeaveOpen(true);
+      } else {
+        setSession(null);
+      }
+    };
 
     const handleMove = (from: string, to: string, promotion?: PromotionPiece) => {
       if (locked || puzzleSolved) return;
@@ -198,8 +212,8 @@ export const LearnSurface: React.FC = () => {
           setLocked(true);
           setCoachText(
             es
-              ? `${isSacrifice ? '!! ¡BRILLANTE!' : '! ¡Excelente!'} Espera la respuesta y remata…`
-              : `${isSacrifice ? '!! BRILLIANT!' : '! Great move!'} Watch the reply and finish the tactic…`,
+              ? `${isSacrifice ? '!! ¡Brillante!' : '! ¡Excelente!'} Observa la respuesta y completa la táctica…`
+              : `${isSacrifice ? '!! Brilliant!' : '! Great move!'} Watch the reply and finish the tactic…`,
           );
           setTimeout(() => {
             const reply = currentPuzzle.moves[nextStep];
@@ -223,8 +237,8 @@ export const LearnSurface: React.FC = () => {
         setBadge({ square: to, symbol: '?', color: '#d64545' });
         setCoachText(
           es
-            ? 'Imprecisión — esa jugada no aprovecha la táctica. Prueba otra casilla o usa la pista.'
-            : 'Inaccuracy — that misses the tactical strike. Try another square or ask for a hint.',
+            ? 'Imprecisión: esa jugada no aprovecha la táctica. Prueba otra casilla o pide una pista.'
+            : 'Inaccuracy: that misses the tactical strike. Try another square or ask for a hint.',
         );
       }
     };
@@ -252,6 +266,7 @@ export const LearnSurface: React.FC = () => {
           xp: session.xpReward,
           mistakes: totalMistakes,
         });
+        setConfirmLeaveOpen(false);
         setSession(null);
       }
     };
@@ -262,9 +277,9 @@ export const LearnSurface: React.FC = () => {
           <button
             type="button"
             className="eq-btn eq-btn--outline eq-btn--sm"
-            onClick={() => setSession(null)}
+            onClick={handleBackClick}
           >
-            <ArrowLeft size={15} />
+            <ArrowLeft size={15} aria-hidden="true" />
             {es ? 'Volver' : 'Back'}
           </button>
 
@@ -291,16 +306,17 @@ export const LearnSurface: React.FC = () => {
               lastMove={lastMove}
               arrows={arrows}
               badge={badge}
+              locale={user.locale}
               onMove={handleMove}
             />
           </div>
 
           <div className="eq-col-5 eq-card eq-stack">
-            <div className="eq-row-between">
+            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
               <span className="eq-badge eq-badge--coral">
-                {currentPuzzle.theme[user.locale]} · ELO {currentPuzzle.elo}
+                {currentPuzzle.theme[user.locale]} · Elo {currentPuzzle.elo}
               </span>
-              <span className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--eq-gold-600)' }}>
+              <span className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-gold)' }}>
                 +{session.xpReward} XP
               </span>
             </div>
@@ -309,22 +325,24 @@ export const LearnSurface: React.FC = () => {
               <div className="eq-display-kicker">
                 {playerColor === 'w'
                   ? es
-                    ? 'Juegan Blancas'
-                    : 'White to Move'
+                    ? 'Juegan blancas'
+                    : 'White to move'
                   : es
-                    ? 'Juegan Negras'
-                    : 'Black to Move'}
+                    ? 'Juegan negras'
+                    : 'Black to move'}
               </div>
-              <h2 style={{ fontSize: '1.35rem', marginTop: 4 }}>
+              <h1 style={{ fontSize: '1.35rem', marginTop: 4 }}>
                 {currentPuzzle.title[user.locale]}
-              </h2>
+              </h1>
             </div>
 
             <div
               className="eq-card eq-card--subtle"
               style={{ padding: 16, fontSize: '0.9rem', lineHeight: 1.55 }}
+              aria-live="polite"
+              aria-atomic="true"
             >
-              <div className="eq-display-kicker" style={{ color: 'var(--eq-forest-700)', marginBottom: 6 }}>
+              <div className="eq-display-kicker" style={{ color: 'var(--text-accent)', marginBottom: 6 }}>
                 COACH NOVA
               </div>
               {coachText}
@@ -340,8 +358,8 @@ export const LearnSurface: React.FC = () => {
                     setCoachText(currentPuzzle.hint[user.locale]);
                   }}
                 >
-                  <Lightbulb size={15} />
-                  {es ? 'Pista' : 'Hint'}
+                  <Lightbulb size={15} aria-hidden="true" />
+                  {t(user.locale, 'learnHint')}
                 </button>
                 <button
                   type="button"
@@ -356,8 +374,8 @@ export const LearnSurface: React.FC = () => {
                     }
                   }}
                 >
-                  <Target size={15} />
-                  {es ? 'Flecha' : 'Show Move'}
+                  <Target size={15} aria-hidden="true" />
+                  {es ? 'Mostrar jugada' : 'Show move'}
                 </button>
               </div>
             ) : (
@@ -370,11 +388,9 @@ export const LearnSurface: React.FC = () => {
                 {puzzleIdx === session.puzzles.length - 1
                   ? es
                     ? `Completar (+${session.xpReward} XP)`
-                    : `Finish Session (+${session.xpReward} XP)`
-                  : es
-                    ? 'Siguiente Drill'
-                    : 'Next Drill'}
-                <ArrowRight size={17} />
+                    : `Finish session (+${session.xpReward} XP)`
+                  : t(user.locale, 'learnNextDrill')}
+                <ArrowRight size={17} aria-hidden="true" />
               </button>
             )}
 
@@ -383,11 +399,48 @@ export const LearnSurface: React.FC = () => {
               className="eq-btn eq-btn--ghost eq-btn--sm"
               onClick={() => loadPuzzleInSession(currentPuzzle)}
             >
-              <RotateCcw size={14} />
-              {es ? 'Reiniciar posición' : 'Reset position'}
+              <RotateCcw size={14} aria-hidden="true" />
+              {t(user.locale, 'learnRetryPuzzle')}
             </button>
           </div>
         </div>
+
+        {/* Mid-lesson Exit Confirmation Modal */}
+        <Modal
+          open={confirmLeaveOpen}
+          onClose={() => setConfirmLeaveOpen(false)}
+          title={es ? '¿Salir de la lección actual?' : 'Leave current lesson?'}
+          closeLabel={t(user.locale, 'modalClose')}
+        >
+          <div className="eq-stack">
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+              {es
+                ? 'Ya empezaste esta sesión. Si sales ahora perderás el progreso de la lección en curso.'
+                : 'You already started this drill session. Leaving now will discard your current lesson progress.'}
+            </p>
+            <div className="eq-row" style={{ gap: 10 }}>
+              <button
+                type="button"
+                className="eq-btn eq-btn--outline"
+                style={{ flex: 1 }}
+                onClick={() => setConfirmLeaveOpen(false)}
+              >
+                {t(user.locale, 'cancel')}
+              </button>
+              <button
+                type="button"
+                className="eq-btn eq-btn--danger"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setConfirmLeaveOpen(false);
+                  setSession(null);
+                }}
+              >
+                {es ? 'Salir de la lección' : 'Leave lesson'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       </div>
     );
   }
@@ -407,41 +460,65 @@ export const LearnSurface: React.FC = () => {
       {/* Editorial Title & Segmented Pills */}
       <div>
         <div className="eq-display-kicker" style={{ marginBottom: 4 }}>
-          {t(user.locale, 'masterChess')}
+          {t(user.locale, 'learnTitle')}
         </div>
-        <h1 className="eq-display-hero">{t(user.locale, 'levelUpYourGame')}</h1>
+        <h1 className="eq-display-hero" style={{ textTransform: 'none' }}>
+          {t(user.locale, 'levelUpYourGame')}
+        </h1>
 
-        <div className="eq-scroll-pills" style={{ marginTop: 16 }}>
+        <div
+          className="eq-scroll-pills"
+          style={{ marginTop: 16 }}
+          role="tablist"
+          aria-label={t(user.locale, 'learnTitle')}
+        >
           <button
+            id="learn-tab-courses"
             type="button"
+            role="tab"
+            aria-selected={tab === 'courses'}
+            aria-controls="learn-panel-courses"
             className={`eq-pill ${tab === 'courses' ? 'eq-pill--active' : ''}`}
             onClick={() => setTab('courses')}
           >
-            <Compass size={15} />
-            {t(user.locale, 'tutorials')}
+            <Compass size={15} aria-hidden="true" />
+            {t(user.locale, 'learnMethodologyTab')}
           </button>
           <button
+            id="learn-tab-drills"
             type="button"
+            role="tab"
+            aria-selected={tab === 'drills'}
+            aria-controls="learn-panel-drills"
             className={`eq-pill ${tab === 'drills' ? 'eq-pill--active' : ''}`}
             onClick={() => setTab('drills')}
           >
-            <Target size={15} />
-            {t(user.locale, 'drills')} ({PUZZLE_BANK.length})
+            <Target size={15} aria-hidden="true" />
+            {t(user.locale, 'learnDrillsTab')} ({PUZZLE_BANK.length})
           </button>
           <button
+            id="learn-tab-srs"
             type="button"
+            role="tab"
+            aria-selected={tab === 'srs'}
+            aria-controls="learn-panel-srs"
             className={`eq-pill ${tab === 'srs' ? 'eq-pill--active' : ''}`}
             onClick={() => setTab('srs')}
           >
-            <Repeat size={15} />
-            SM-2 SRS ({dueIds.length})
+            <Repeat size={15} aria-hidden="true" />
+            {t(user.locale, 'learnSrsTab')} ({dueIds.length})
           </button>
         </div>
       </div>
 
       {/* TAB 1: FEATURED ACADEMY CAROUSEL + 4 METHODOLOGIES */}
       {tab === 'courses' && (
-        <div className="eq-stack-lg">
+        <div
+          id="learn-panel-courses"
+          role="tabpanel"
+          aria-labelledby="learn-tab-courses"
+          className="eq-stack-lg"
+        >
           {/* Signature Forest Showcase Card */}
           <div className="eq-card eq-card--forest" style={{ padding: 0 }}>
             <div
@@ -453,7 +530,15 @@ export const LearnSurface: React.FC = () => {
             >
               <img
                 src={academyBookImg}
-                alt="Interactive chess study book"
+                width={1152}
+                height={864}
+                decoding="async"
+                loading="lazy"
+                alt={
+                  es
+                    ? 'Libro de estudio interactivo de ajedrez con tablero y piezas'
+                    : 'Interactive chess study book with pieces and board'
+                }
                 style={{
                   width: '100%',
                   height: '100%',
@@ -462,37 +547,39 @@ export const LearnSurface: React.FC = () => {
                   objectFit: 'cover',
                 }}
               />
-              <div style={{ padding: '26px 26px' }} className="eq-stack">
-                <div className="eq-row-between">
+              <div style={{ padding: '26px 26px', minWidth: 0 }} className="eq-stack">
+                <div className="eq-row-between" style={{ gap: 8 }}>
                   <span
                     className="eq-badge"
                     style={{ background: 'rgba(255,255,255,0.14)', color: '#ffffff' }}
                   >
-                    <Bookmark size={12} />
-                    {es ? `Módulo ${carouselIdx + 1} de ${ROADMAP_NODES.length}` : `Module ${carouselIdx + 1} of ${ROADMAP_NODES.length}`}
+                    <Bookmark size={12} aria-hidden="true" />
+                    {es
+                      ? `Módulo ${carouselIdx + 1} de ${ROADMAP_NODES.length}`
+                      : `Module ${carouselIdx + 1} of ${ROADMAP_NODES.length}`}
                   </span>
                   <div className="eq-row" style={{ gap: 8 }}>
                     <button
                       type="button"
                       className="eq-icon-circle eq-icon-circle--sm eq-icon-circle--on-hero"
-                      aria-label="Previous module"
+                      aria-label={es ? 'Módulo anterior' : 'Previous module'}
                       onClick={() =>
                         setCarouselIdx(
                           (i) => (i - 1 + ROADMAP_NODES.length) % ROADMAP_NODES.length,
                         )
                       }
                     >
-                      <ArrowLeft size={15} />
+                      <ArrowLeft size={15} aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       className="eq-icon-circle eq-icon-circle--sm eq-icon-circle--on-hero"
-                      aria-label="Next module"
+                      aria-label={es ? 'Siguiente módulo' : 'Next module'}
                       onClick={() =>
                         setCarouselIdx((i) => (i + 1) % ROADMAP_NODES.length)
                       }
                     >
-                      <ArrowRight size={15} />
+                      <ArrowRight size={15} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -503,7 +590,7 @@ export const LearnSurface: React.FC = () => {
                   </h2>
                   <p style={{ fontSize: '0.88rem', color: 'var(--text-on-hero-muted)', marginTop: 6 }}>
                     {featuredNode.subtitle[user.locale]} · {featuredNode.puzzleIds.length}{' '}
-                    drills · +{featuredNode.xp} XP
+                    {t(user.locale, 'drills').toLowerCase()} · +{featuredNode.xp} XP
                   </p>
                 </div>
 
@@ -513,7 +600,7 @@ export const LearnSurface: React.FC = () => {
                   onClick={() => startRoadmapNode(featuredNode.id)}
                 >
                   <span>{es ? 'Abrir lección interactiva' : 'Launch interactive module'}</span>
-                  <ArrowRight size={18} />
+                  <ArrowRight size={18} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -533,18 +620,20 @@ export const LearnSurface: React.FC = () => {
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     gap: 16,
-                    borderColor: active ? 'var(--eq-forest-700)' : 'var(--border-subtle)',
+                    borderColor: active ? 'var(--border-strong)' : 'var(--border-subtle)',
                   }}
                 >
                   <div className="eq-stack-sm">
-                    <div className="eq-row-between">
-                      <div>
-                        <h3 style={{ fontSize: '1.1rem' }}>{m.name[user.locale]}</h3>
+                    <div className="eq-row-between" style={{ gap: 8 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <h2 style={{ fontSize: '1.1rem' }}>{m.name[user.locale]}</h2>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                           {m.inspiredBy}
                         </div>
                       </div>
-                      <span className="eq-badge eq-badge--coral">{match}% Match</span>
+                      <span className="eq-badge eq-badge--coral" style={{ flexShrink: 0 }}>
+                        {tf(user.locale, 'onboardingMatchPercent', { pct: match })}
+                      </span>
                     </div>
 
                     <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
@@ -566,12 +655,12 @@ export const LearnSurface: React.FC = () => {
                         className="eq-btn eq-btn--sm"
                         style={{
                           flex: 1,
-                          background: 'var(--eq-forest-100)',
-                          color: 'var(--eq-forest-800)',
+                          background: 'var(--bg-forest-subtle)',
+                          color: 'var(--text-accent)',
                         }}
                       >
-                        <CheckCircle2 size={14} />
-                        {es ? 'Metodología Activa' : 'Active Style'}
+                        <CheckCircle2 size={14} aria-hidden="true" />
+                        {t(user.locale, 'learnActiveMethodology')}
                       </span>
                     ) : (
                       <button
@@ -580,7 +669,7 @@ export const LearnSurface: React.FC = () => {
                         style={{ flex: 1 }}
                         onClick={() => setMethodology(m.id)}
                       >
-                        {es ? 'Activar Principal' : 'Set Primary'}
+                        {t(user.locale, 'learnSelectMethodology')}
                       </button>
                     )}
 
@@ -592,7 +681,7 @@ export const LearnSurface: React.FC = () => {
                         setTab('drills');
                       }}
                     >
-                      {es ? 'Ver Drills' : 'Drills'}
+                      {t(user.locale, 'learnDrillsTab')}
                     </button>
                   </div>
                 </div>
@@ -604,10 +693,20 @@ export const LearnSurface: React.FC = () => {
 
       {/* TAB 2: FULL DRILL LIBRARY */}
       {tab === 'drills' && (
-        <div className="eq-stack">
-          <div className="eq-scroll-pills">
+        <div
+          id="learn-panel-drills"
+          role="tabpanel"
+          aria-labelledby="learn-tab-drills"
+          className="eq-stack"
+        >
+          <div
+            className="eq-scroll-pills"
+            role="group"
+            aria-label={t(user.locale, 'learnDifficultyFilter')}
+          >
             <button
               type="button"
+              aria-pressed={drillFilter === 'all'}
               className={`eq-pill ${drillFilter === 'all' ? 'eq-pill--forest' : ''}`}
               onClick={() => setDrillFilter('all')}
             >
@@ -617,6 +716,7 @@ export const LearnSurface: React.FC = () => {
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={drillFilter === m.id}
                 className={`eq-pill ${drillFilter === m.id ? 'eq-pill--forest' : ''}`}
                 onClick={() => setDrillFilter(m.id)}
               >
@@ -625,80 +725,112 @@ export const LearnSurface: React.FC = () => {
             ))}
           </div>
 
-          <div className="eq-grid-3">
-            {filteredDrills.map((p) => {
-              const done = user.completedPuzzles.includes(p.id);
-              const card = user.srsCards[p.id];
-              return (
+          {filteredDrills.length === 0 ? (
+            <div className="eq-empty-state">
+              <div className="eq-empty-state-icon">
+                <Target size={22} aria-hidden="true" />
+              </div>
+              <div className="eq-empty-state-title">{t(user.locale, 'learnEmptyDrillsTitle')}</div>
+              <div className="eq-empty-state-desc">{t(user.locale, 'learnEmptyDrillsBody')}</div>
+              <div className="eq-empty-state-actions">
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => startSinglePuzzle(p.id)}
-                  className="eq-card eq-card--interactive"
-                  style={{
-                    textAlign: 'left',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    borderColor: done ? 'var(--eq-best)' : 'var(--border-subtle)',
-                  }}
+                  className="eq-btn eq-btn--primary eq-btn--sm"
+                  onClick={() => setDrillFilter('all')}
                 >
-                  <div className="eq-row-between">
-                    <span className="eq-badge eq-badge--forest">
-                      {p.theme[user.locale]}
-                    </span>
-                    <span className="eq-mono" style={{ fontSize: '0.76rem', fontWeight: 700, color: done ? 'var(--eq-best)' : 'var(--text-muted)' }}>
-                      {done ? '✓' : `ELO ${p.elo}`}
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.96rem', marginBottom: 4 }}>
-                      {p.title[user.locale]}
-                    </div>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                      {p.coachIntro[user.locale]}
-                    </p>
-                  </div>
-                  <div className="eq-row-between" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                    <span>
-                      {card
-                        ? es
-                          ? `Repeticiones SRS: ${card.repetitions}`
-                          : `SRS reps: ${card.repetitions}`
-                        : es
-                          ? 'Nuevo patrón'
-                          : 'New pattern'}
-                    </span>
-                    <span style={{ fontWeight: 700, color: 'var(--eq-forest-700)' }}>
-                      {es ? 'Practicar →' : 'Drill →'}
-                    </span>
-                  </div>
+                  {t(user.locale, 'learnBrowseDrills')}
                 </button>
-              );
-            })}
-          </div>
+              </div>
+            </div>
+          ) : (
+            <div className="eq-grid-3">
+              {filteredDrills.map((p) => {
+                const done = user.completedPuzzles.includes(p.id);
+                const card = user.srsCards[p.id];
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => startSinglePuzzle(p.id)}
+                    className="eq-card eq-card--interactive"
+                    style={{
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      borderColor: done ? 'var(--eq-best)' : 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="eq-row-between" style={{ gap: 8 }}>
+                      <span className="eq-badge eq-badge--forest">
+                        {p.theme[user.locale]}
+                      </span>
+                      <span
+                        className="eq-mono"
+                        style={{
+                          fontSize: '0.76rem',
+                          fontWeight: 700,
+                          color: done ? 'var(--text-accent)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {done ? '✓' : `Elo ${p.elo}`}
+                      </span>
+                    </div>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '0.96rem', marginBottom: 4 }}>
+                        {p.title[user.locale]}
+                      </div>
+                      <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        {p.coachIntro[user.locale]}
+                      </p>
+                    </div>
+                    <div className="eq-row-between" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                      <span>
+                        {card
+                          ? es
+                            ? `Repeticiones SRS: ${card.repetitions}`
+                            : `SRS reps: ${card.repetitions}`
+                          : es
+                            ? 'Nuevo patrón'
+                            : 'New pattern'}
+                      </span>
+                      <span style={{ fontWeight: 700, color: 'var(--text-accent)' }}>
+                        {es ? 'Practicar →' : 'Drill →'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* TAB 3: SM-2 SPACED REPETITION ENGINE */}
       {tab === 'srs' && (
-        <div className="eq-card eq-stack" style={{ padding: 26 }}>
+        <div
+          id="learn-panel-srs"
+          role="tabpanel"
+          aria-labelledby="learn-tab-srs"
+          className="eq-card eq-stack"
+          style={{ padding: 26 }}
+        >
           <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <span className="eq-badge eq-badge--coral">SM-2 MEMORY ENGINE</span>
+            <div style={{ minWidth: 0 }}>
+              <span className="eq-badge eq-badge--coral">SM-2</span>
               <h2 style={{ fontSize: '1.4rem', marginTop: 8 }}>
-                {es ? 'Repetición Espaciada de Patrones' : 'Spaced Repetition Pattern Mastery'}
+                {es ? 'Repetición espaciada de patrones' : 'Spaced repetition pattern mastery'}
               </h2>
               <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginTop: 4 }}>
                 {es
-                  ? 'Cada puzzle resuelto se programa automáticamente según tu precisión (algoritmo SM-2).'
-                  : 'Every solved drill is scheduled automatically using SM-2 ease & interval curves.'}
+                  ? 'Cada ejercicio resuelto se programa automáticamente según tu precisión con el algoritmo SM-2.'
+                  : 'Every solved drill is scheduled automatically using SM-2 ease and interval curves.'}
               </p>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div className="eq-display-kicker">{es ? 'Dominio Global' : 'Overall Mastery'}</div>
-              <div className="eq-mono" style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--eq-forest-700)' }}>
+              <div className="eq-display-kicker">{es ? 'Dominio global' : 'Overall mastery'}</div>
+              <div className="eq-mono" style={{ fontSize: '2rem', fontWeight: 700, color: 'var(--text-accent)' }}>
                 {masteryPct}%
               </div>
             </div>
@@ -711,19 +843,19 @@ export const LearnSurface: React.FC = () => {
           <div className="eq-grid-3">
             <div className="eq-card eq-card--subtle">
               <div className="eq-display-kicker">{t(user.locale, 'srsDue')}</div>
-              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: 4 }}>
+              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700, marginTop: 4 }}>
                 {dueIds.length}
               </div>
             </div>
             <div className="eq-card eq-card--subtle">
-              <div className="eq-display-kicker">{es ? 'Entrenados' : 'Tracked Cards'}</div>
-              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: 4 }}>
+              <div className="eq-display-kicker">{es ? 'Entrenados' : 'Tracked cards'}</div>
+              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700, marginTop: 4 }}>
                 {Object.keys(user.srsCards).length}/{PUZZLE_BANK.length}
               </div>
             </div>
             <div className="eq-card eq-card--subtle">
-              <div className="eq-display-kicker">{es ? 'Completados' : 'Solved Total'}</div>
-              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: 4 }}>
+              <div className="eq-display-kicker">{t(user.locale, 'profilePuzzlesSolved')}</div>
+              <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700, marginTop: 4 }}>
                 {user.completedPuzzles.length}
               </div>
             </div>
@@ -734,7 +866,7 @@ export const LearnSurface: React.FC = () => {
             className="eq-btn eq-btn--primary eq-btn--lg"
             onClick={startSrsSession}
           >
-            <Repeat size={17} />
+            <Repeat size={17} aria-hidden="true" />
             {dueIds.length > 0
               ? `${t(user.locale, 'startSrsReview')} (${dueIds.length})`
               : es
@@ -748,7 +880,8 @@ export const LearnSurface: React.FC = () => {
       <Modal
         open={Boolean(completionModal)}
         onClose={() => setCompletionModal(null)}
-        title={es ? '¡Sesión Dominada!' : 'Session Mastered!'}
+        title={es ? '¡Sesión dominada!' : 'Session mastered!'}
+        closeLabel={t(user.locale, 'modalClose')}
       >
         {completionModal && (
           <div className="eq-stack" style={{ textAlign: 'center' }}>
@@ -758,17 +891,17 @@ export const LearnSurface: React.FC = () => {
                   width: 64,
                   height: 64,
                   borderRadius: '50%',
-                  background: 'var(--eq-gold-100)',
+                  background: 'var(--bg-gold-subtle)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
-                <Trophy size={32} color="var(--eq-gold-600)" />
+                <Trophy size={32} color="var(--text-gold)" aria-hidden="true" />
               </div>
             </div>
             <p style={{ fontSize: '0.92rem', color: 'var(--text-secondary)' }}>
-              <strong>{completionModal.title}</strong> —{' '}
+              <strong>{completionModal.title}</strong> ·{' '}
               {completionModal.mistakes === 0
                 ? es
                   ? '100% de precisión impecable.'
@@ -780,13 +913,13 @@ export const LearnSurface: React.FC = () => {
             <div className="eq-grid-2" style={{ gap: 10 }}>
               <div className="eq-card eq-card--subtle">
                 <div className="eq-display-kicker">XP</div>
-                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--eq-best)' }}>
+                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-gold)' }}>
                   +{completionModal.xp}
                 </div>
               </div>
               <div className="eq-card eq-card--subtle">
-                <div className="eq-display-kicker">ELO</div>
-                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--eq-forest-700)' }}>
+                <div className="eq-display-kicker">Elo</div>
+                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-accent)' }}>
                   +12
                 </div>
               </div>

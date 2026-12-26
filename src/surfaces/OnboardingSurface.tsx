@@ -1,16 +1,22 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Clock,
   HelpCircle,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Target,
 } from 'lucide-react';
+import brandIcon from '../assets/brand-icon.png';
+import heroPiecesImg from '../assets/hero-pieces.webp';
 import { ChessBoard } from '../components/ChessBoard';
+import { LegalModal, type LegalTab } from '../components/LegalModal';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { ChessRules } from '../core/chess/ChessRules';
+import { t, tf } from '../core/i18n/translations';
 import type {
   BoardArrow,
   DiagnosticTest,
@@ -40,8 +46,6 @@ import {
   type PlacementSummary,
 } from '../core/training/PlacementEngine';
 import { getPlayerTier } from '../core/training/RatingEngine';
-import brandIcon from '../assets/brand-icon.png';
-import heroPiecesImg from '../assets/hero-pieces.jpg';
 import { DIAGNOSTIC_TESTS } from '../data/diagnostic';
 import { METHODOLOGIES } from '../data/methodologies';
 import { useApp } from '../state/AppContext';
@@ -55,28 +59,48 @@ interface RevealState {
   scoreAwarded: number;
 }
 
+function isUnmodifiedLeftClick(e: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0);
+}
+
 export const OnboardingSurface: React.FC = () => {
-  const { user, updateUser, setLocale, addXp } = useApp();
-  const es = user.locale === 'es';
+  const {
+    user,
+    pwa,
+    cloudConfig,
+    cloudUser,
+    updateUser,
+    setLocale,
+    addXp,
+    navigate,
+    startGoogleSignIn,
+  } = useApp();
+
+  const locale = user.locale;
+  const es = locale === 'es';
+
+  const isRetaking =
+    user.gamesPlayed > 0 ||
+    user.completedPuzzles.length > 0 ||
+    user.xp > 0 ||
+    user.eloHistory.length > 1;
 
   const [stage, setStage] = useState<OnboardingStage>('welcome');
-  const [name, setName] = useState<string>(
-    user.name === 'Player' ? '' : user.name,
-  );
+  const [name, setName] = useState<string>(user.name === 'Player' ? '' : user.name);
   const [experience, setExperience] = useState<ExperienceLevel>('beginner');
   const [vibe, setVibe] = useState<MethodologyId>(user.preferredMethodology);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab>('privacy');
 
   // Adaptive CAT / Glicko-2 state
   const [glickoState, setGlickoState] = useState<Glicko2State>(() =>
     createInitialGlicko2State('beginner'),
   );
   const [history, setHistory] = useState<PlacementResponse[]>([]);
-  const [currentPuzzle, setCurrentPuzzle] = useState<DiagnosticTest>(
-    DIAGNOSTIC_TESTS[0],
-  );
+  const [currentPuzzle, setCurrentPuzzle] = useState<DiagnosticTest>(DIAGNOSTIC_TESTS[0]);
   const [puzzleStartMs, setPuzzleStartMs] = useState<number>(0);
   const [summary, setSummary] = useState<PlacementSummary | null>(null);
-  const [usedQuickStart, setUsedQuickStart] = useState<boolean>(false);
+  const [usedInstantSetup, setUsedInstantSetup] = useState<boolean>(false);
 
   // Per-puzzle board state
   const [fen, setFen] = useState<string>(DIAGNOSTIC_TESTS[0].fen);
@@ -84,29 +108,36 @@ export const OnboardingSurface: React.FC = () => {
   const [triesUsedOnMove, setTriesUsedOnMove] = useState<number>(0);
   const [wrongMovesTotal, setWrongMovesTotal] = useState<number>(0);
   const [pliesCompleted, setPliesCompleted] = useState<number>(0);
-  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(
-    null,
-  );
+  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [arrows, setArrows] = useState<BoardArrow[]>([]);
   const [badge, setBadge] = useState<SquareBadge | null>(null);
   const [feedback, setFeedback] = useState<string>('');
   const [locked, setLocked] = useState<boolean>(false);
   const [reveal, setReveal] = useState<RevealState | null>(null);
 
-  // Keep latest next-step callback for the "Next Position" button after reveal
+  // Keep latest next-step callback and clean up opponent-reply timers on exit/unmount
   const pendingNextRef = useRef<{
     nextState: Glicko2State;
     nextHistory: PlacementResponse[];
   } | null>(null);
+  const replyTimerRef = useRef<number | null>(null);
+
+  const clearReplyTimer = () => {
+    if (replyTimerRef.current !== null) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearReplyTimer();
+  }, []);
 
   const selectedMethod = useMemo(
     () => METHODOLOGIES.find((m) => m.id === vibe) ?? METHODOLOGIES[0],
     [vibe],
   );
-  const selectedExperience = useMemo(
-    () => getExperienceOption(experience),
-    [experience],
-  );
+  const selectedExperience = useMemo(() => getExperienceOption(experience), [experience]);
 
   const playerSide: PieceColor = useMemo(
     () => getFenTurn(currentPuzzle.fen),
@@ -115,14 +146,21 @@ export const OnboardingSurface: React.FC = () => {
 
   const buildBlindPrompt = (side: PieceColor, plies: number): string => {
     const sideLabel =
-      side === 'w' ? (es ? 'Juegan las Blancas' : 'White to move') : es ? 'Juegan las Negras' : 'Black to move';
+      side === 'w'
+        ? es
+          ? 'Juegan las blancas'
+          : 'White to move'
+        : es
+          ? 'Juegan las negras'
+          : 'Black to move';
     if (es) {
-      return `${sideLabel}. Encuentra la mejor jugada${plies > 1 ? ' (secuencia táctica)' : ''}. Tienes ${MAX_TRIES_PER_MOVE} intentos por jugada — acertar al primer intento da crédito completo.`;
+      return `${sideLabel}. Encuentra la mejor jugada${plies > 1 ? ' (secuencia táctica)' : ''}. Tienes ${MAX_TRIES_PER_MOVE} intentos por jugada; acertar al primer intento otorga crédito completo.`;
     }
-    return `${sideLabel}. Find the strongest move${plies > 1 ? ' (multi-move sequence)' : ''}. You have ${MAX_TRIES_PER_MOVE} tries per move — solving on the 1st try awards full credit.`;
+    return `${sideLabel}. Find the strongest move${plies > 1 ? ' (multi-move sequence)' : ''}. You have ${MAX_TRIES_PER_MOVE} tries per move; solving on the first try awards full credit.`;
   };
 
   const loadPuzzle = (puzzle: DiagnosticTest) => {
+    clearReplyTimer();
     const side = getFenTurn(puzzle.fen);
     const totalPlies = countPlayerPlies(puzzle.solution);
     setCurrentPuzzle(puzzle);
@@ -143,8 +181,9 @@ export const OnboardingSurface: React.FC = () => {
 
   const commitProfileToStore = (
     finalSummary: PlacementSummary,
-    quickStart: boolean,
+    instantSetup: boolean,
   ) => {
+    clearReplyTimer();
     const cleanName = name.trim() || (es ? 'Jugador' : 'Player');
     const scores: Record<MethodologyId, number> = {
       tactical: 74,
@@ -167,7 +206,7 @@ export const OnboardingSurface: React.FC = () => {
       name: cleanName,
       elo: finalSummary.gameElo,
       ratingDeviation: finalSummary.gameRd,
-      puzzleRating: quickStart ? undefined : finalSummary.puzzleRating,
+      puzzleRating: instantSetup ? undefined : finalSummary.puzzleRating,
       eloHistory: [finalSummary.gameElo],
       preferredMethodology: vibe,
       methodologyScores: scores,
@@ -175,7 +214,7 @@ export const OnboardingSurface: React.FC = () => {
     }));
 
     setSummary(finalSummary);
-    setUsedQuickStart(quickStart);
+    setUsedInstantSetup(instantSetup);
     soundEngine.play('victory');
     setStage('summary');
   };
@@ -183,20 +222,20 @@ export const OnboardingSurface: React.FC = () => {
   const startAdaptiveTest = () => {
     const initial = createInitialGlicko2State(experience);
     const firstPuzzle =
-      selectNextPlacementPuzzle(DIAGNOSTIC_TESTS, initial, []) ??
-      DIAGNOSTIC_TESTS[0];
+      selectNextPlacementPuzzle(DIAGNOSTIC_TESTS, initial, []) ?? DIAGNOSTIC_TESTS[0];
     setGlickoState(initial);
     setHistory([]);
     setSummary(null);
-    setUsedQuickStart(false);
+    setUsedInstantSetup(false);
     loadPuzzle(firstPuzzle);
     soundEngine.play('success');
     setStage('test');
   };
 
-  const handleQuickStart = () => {
+  const handleInstantSetup = () => {
+    clearReplyTimer();
     const opt = getExperienceOption(experience);
-    const quickSummary: PlacementSummary = {
+    const instantSummary: PlacementSummary = {
       gameElo: opt.quickStartGameElo,
       gameRd: 260,
       puzzleRating: opt.puzzlePrior,
@@ -210,7 +249,19 @@ export const OnboardingSurface: React.FC = () => {
       avgSolveTimeSec: 0,
       skills: deriveInitialSkills(opt.quickStartGameElo, opt.puzzlePrior, []),
     };
-    commitProfileToStore(quickSummary, true);
+    commitProfileToStore(instantSummary, true);
+  };
+
+  const handleCancelAndReturnToProfile = () => {
+    clearReplyTimer();
+    updateUser((prev) => ({ ...prev, onboarded: true }));
+    navigate('profile');
+  };
+
+  const handleBackToSetup = () => {
+    clearReplyTimer();
+    soundEngine.play('click');
+    setStage('welcome');
   };
 
   const proceedToNextOrFinish = (
@@ -219,26 +270,14 @@ export const OnboardingSurface: React.FC = () => {
   ) => {
     const remaining = DIAGNOSTIC_TESTS.length - nextHistory.length;
     if (shouldStopPlacement(nextHistory.length, nextState.rd, remaining)) {
-      const finalSummary = finalizePlacement(
-        experience,
-        nextState,
-        nextHistory,
-      );
+      const finalSummary = finalizePlacement(experience, nextState, nextHistory);
       commitProfileToStore(finalSummary, false);
       return;
     }
 
-    const nextPuzzle = selectNextPlacementPuzzle(
-      DIAGNOSTIC_TESTS,
-      nextState,
-      nextHistory,
-    );
+    const nextPuzzle = selectNextPlacementPuzzle(DIAGNOSTIC_TESTS, nextState, nextHistory);
     if (!nextPuzzle) {
-      const finalSummary = finalizePlacement(
-        experience,
-        nextState,
-        nextHistory,
-      );
+      const finalSummary = finalizePlacement(experience, nextState, nextHistory);
       commitProfileToStore(finalSummary, false);
       return;
     }
@@ -253,10 +292,7 @@ export const OnboardingSurface: React.FC = () => {
     totalWrong: number;
     showSolutionArrowUci?: string;
   }) => {
-    const solveTimeSec = Math.max(
-      1,
-      Math.round((Date.now() - puzzleStartMs) / 1000),
-    );
+    const solveTimeSec = Math.max(1, Math.round((Date.now() - puzzleStartMs) / 1000));
     const evaluated = evaluatePlacementAttempt({
       puzzle: currentPuzzle,
       solved: params.solved,
@@ -316,19 +352,15 @@ export const OnboardingSurface: React.FC = () => {
 
     setReveal({
       outcome,
-      title: currentPuzzle.title[user.locale],
-      explanation: currentPuzzle.explanation[user.locale],
+      title: currentPuzzle.title[locale],
+      explanation: currentPuzzle.explanation[locale],
       scoreAwarded: evaluated.score,
     });
 
     pendingNextRef.current = { nextState, nextHistory };
   };
 
-  const handleDiagMove = (
-    from: string,
-    to: string,
-    promotion?: PromotionPiece,
-  ) => {
+  const handleDiagMove = (from: string, to: string, promotion?: PromotionPiece) => {
     if (locked) return;
     const uci = `${from}${to}${promotion || ''}`;
     const expected = currentPuzzle.solution[moveIdx];
@@ -361,10 +393,11 @@ export const OnboardingSurface: React.FC = () => {
         setLocked(true);
         setFeedback(
           es
-            ? '¡Buen comienzo! El rival responde… completa la secuencia.'
-            : 'Strong move! Opponent replies… finish the sequence.',
+            ? 'Buena jugada. El rival responde… completa la secuencia.'
+            : 'Strong move. Opponent replies… finish the sequence.',
         );
-        setTimeout(() => {
+        replyTimerRef.current = window.setTimeout(() => {
+          replyTimerRef.current = null;
           const reply = currentPuzzle.solution[nextStepIdx];
           rules.makeUciMove(reply);
           setFen(rules.fen());
@@ -394,7 +427,7 @@ export const OnboardingSurface: React.FC = () => {
         const remainingTries = MAX_TRIES_PER_MOVE - nextTries;
         setFeedback(
           es
-            ? `No es la mejor jugada. Te queda ${remainingTries} intento (con penalización de puntuación).`
+            ? `No es la mejor jugada. Te queda ${remainingTries} intento (con crédito reducido).`
             : `Not the sharpest move. ${remainingTries} try remaining (reduced credit on 2nd try).`,
         );
       } else {
@@ -438,7 +471,7 @@ export const OnboardingSurface: React.FC = () => {
   const completeOnboarding = () => {
     updateUser((prev) => ({ ...prev, onboarded: true }));
     addXp(
-      usedQuickStart ? 25 : 75,
+      usedInstantSetup ? 25 : 75,
       es ? 'Calibración inicial completada' : 'Adaptive placement completed',
     );
   };
@@ -449,755 +482,940 @@ export const OnboardingSurface: React.FC = () => {
     Math.round((history.length / MIN_PLACEMENT_PUZZLES) * 100),
   );
   const isFineTuning =
-    history.length >= MIN_PLACEMENT_PUZZLES &&
-    history.length < MAX_PLACEMENT_PUZZLES;
+    history.length >= MIN_PLACEMENT_PUZZLES && history.length < MAX_PLACEMENT_PUZZLES;
   const triesRemaining = Math.max(0, MAX_TRIES_PER_MOVE - triesUsedOnMove);
+
+  const stepNumber = stage === 'welcome' ? 1 : stage === 'test' ? 2 : 3;
+  const stepLabel = es ? `Paso ${stepNumber} de 3` : `Step ${stepNumber} of 3`;
+
+  const privacyHref = es ? '/es/privacy' : '/privacy';
+  const termsHref = es ? '/es/terms' : '/terms';
+
+  const openLegal = (tab: LegalTab) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isUnmodifiedLeftClick(e)) return;
+    e.preventDefault();
+    setLegalTab(tab);
+    setLegalOpen(true);
+  };
+
+  const canSignInWithGoogle =
+    !cloudUser && pwa.isOnline && cloudConfig?.googleAuthEnabled !== false;
 
   return (
     <div
       style={{
-        minHeight: '100vh',
+        minHeight: '100dvh',
         background: 'var(--bg-canvas)',
-        padding: '24px 16px 48px',
+        padding:
+          'calc(20px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) calc(36px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px))',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
-        justifyContent: 'center',
+        justifyContent: 'space-between',
       }}
     >
+      <a href="#eq-main-content" className="eq-skip-link">
+        {t(locale, 'skipToContent')}
+      </a>
+
       <div
         style={{
           width: '100%',
           maxWidth: stage === 'test' ? 960 : 780,
+          display: 'flex',
+          flexDirection: 'column',
+          flex: 1,
+          justifyContent: 'center',
         }}
       >
-        {/* Minimal Brand Header + Language Switcher */}
-        <div className="eq-row-between" style={{ marginBottom: 22 }}>
-          <div className="eq-row" style={{ gap: 10 }}>
-            <img
-              src={brandIcon}
-              alt="ELOQUEST"
-              style={{ width: 38, height: 38, borderRadius: 11 }}
-            />
-            <div>
-              <div
-                style={{
-                  fontFamily: 'var(--font-display)',
-                  fontWeight: 800,
-                  fontSize: '1.1rem',
-                }}
+        {/* Minimal Brand Header + Step Indicator + Language Switcher */}
+        <header style={{ marginBottom: 20 }}>
+          <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <div className="eq-row" style={{ gap: 10 }}>
+              <img
+                src={brandIcon}
+                alt=""
+                aria-hidden="true"
+                width={38}
+                height={38}
+                style={{ width: 38, height: 38, borderRadius: 11 }}
+              />
+              <div>
+                <div
+                  style={{
+                    fontFamily: 'var(--font-display)',
+                    fontWeight: 700,
+                    fontSize: '1.1rem',
+                  }}
+                >
+                  ELO<span style={{ color: 'var(--text-coral)' }}>QUEST</span>
+                </div>
+                <div className="eq-display-kicker" style={{ fontSize: '0.62rem' }}>
+                  {t(locale, 'brandSubtitle')}
+                </div>
+              </div>
+            </div>
+
+            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <span
+                className="eq-badge eq-badge--forest eq-mono"
+                aria-label={stepLabel}
               >
-                ELO<span style={{ color: 'var(--accent-coral)' }}>QUEST</span>
-              </div>
-              <div className="eq-display-kicker" style={{ fontSize: '0.62rem' }}>
-                STOCKFISH 19 ACADEMY
-              </div>
+                {stepLabel}
+              </span>
+              {isRetaking && (
+                <button
+                  type="button"
+                  className="eq-pill"
+                  onClick={handleCancelAndReturnToProfile}
+                >
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  {es ? 'Volver al perfil' : 'Return to profile'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="eq-pill"
+                aria-label={t(locale, 'switchLanguage')}
+                onClick={() => setLocale(locale === 'en' ? 'es' : 'en')}
+              >
+                {locale === 'en' ? 'Español' : 'English'}
+              </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            className="eq-pill"
-            onClick={() => setLocale(user.locale === 'en' ? 'es' : 'en')}
+          {/* 3-Step Visual Stepper Bar */}
+          <div
+            aria-hidden="true"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: 6,
+              marginTop: 12,
+            }}
           >
-            {user.locale === 'en' ? 'ESPAÑOL' : 'ENGLISH'}
-          </button>
-        </div>
-
-        {/* STAGE 0: WELCOME + EXPERIENCE ANCHOR + STYLE */}
-        {stage === 'welcome' && (
-          <div className="eq-stack eq-animate-in">
-            <div className="eq-card eq-card--forest" style={{ padding: 0 }}>
+            {[1, 2, 3].map((step) => (
               <div
+                key={step}
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                  alignItems: 'center',
+                  height: 4,
+                  borderRadius: 999,
+                  background:
+                    step <= stepNumber ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                  transition: 'background-color var(--duration-fast) var(--ease-out)',
                 }}
-              >
-                <div style={{ padding: '28px 26px' }} className="eq-stack-sm">
-                  <span
-                    className="eq-badge"
-                    style={{
-                      background: 'rgba(255,255,255,0.14)',
-                      color: '#ffffff',
-                      alignSelf: 'flex-start',
-                    }}
-                  >
-                    <Sparkles size={13} />
-                    {es
-                      ? 'TEST ADAPTATIVO GLICKO-2 · 12–15 RETOS'
-                      : 'GLICKO-2 ADAPTIVE PLACEMENT · 12–15 POSITIONS'}
-                  </span>
-                  <h1
-                    style={{
-                      fontSize: 'clamp(1.6rem, 3.3vw, 2.2rem)',
-                      lineHeight: 1.08,
-                      color: '#ffffff',
-                    }}
-                  >
-                    {es
-                      ? 'CALIBRA TU ELO REAL CON PRECISIÓN'
-                      : 'CALIBRATE YOUR TRUE STARTING ELO'}
-                  </h1>
-                  <p
-                    style={{
-                      fontSize: '0.88rem',
-                      color: 'var(--text-on-hero-muted)',
-                    }}
-                  >
-                    {es
-                      ? '12 a 15 posiciones adaptativas sin pistas gratis. La dificultad se ajusta en vivo según tus aciertos, errores y tiempo.'
-                      : '12 to 15 adaptive blind positions with no spoilers. Difficulty adapts live to your accuracy, tries, and solve speed.'}
-                  </p>
-                </div>
-                <img
-                  src={heroPiecesImg}
-                  alt="Sculpted obsidian chess pieces"
+              />
+            ))}
+          </div>
+        </header>
+
+        <main id="eq-main-content" tabIndex={-1}>
+          {/* STAGE 0: WELCOME + EXPERIENCE ANCHOR + STYLE */}
+          {stage === 'welcome' && (
+            <div className="eq-stack eq-animate-in">
+              <div className="eq-card eq-card--forest" style={{ padding: 0 }}>
+                <div
                   style={{
-                    width: '100%',
-                    height: '100%',
-                    minHeight: 210,
-                    maxHeight: 270,
-                    objectFit: 'cover',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                    alignItems: 'center',
                   }}
-                />
-              </div>
-            </div>
-
-            <div className="eq-card eq-stack">
-              <div>
-                <label
-                  htmlFor="onb-gamertag"
-                  className="eq-display-kicker"
-                  style={{ display: 'block', marginBottom: 8 }}
                 >
-                  {es ? 'Tu Nombre / Gamertag' : 'Your Name / Handle'}
-                </label>
-                <input
-                  id="onb-gamertag"
-                  type="text"
-                  maxLength={20}
-                  className="eq-input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={
-                    es ? 'Ej: Ana, ShadowKnight…' : 'e.g. Anna Wilson, MagnusFan…'
-                  }
-                />
+                  <div style={{ padding: '28px 26px' }} className="eq-stack-sm">
+                    <span
+                      className="eq-badge"
+                      style={{
+                        background: 'rgba(255,255,255,0.14)',
+                        color: 'var(--text-on-hero)',
+                        alignSelf: 'flex-start',
+                      }}
+                    >
+                      <Sparkles size={13} aria-hidden="true" />
+                      {t(locale, 'onboardingBadge')}
+                    </span>
+                    <h1
+                      style={{
+                        fontSize: 'clamp(1.55rem, 3.2vw, 2.1rem)',
+                        lineHeight: 1.12,
+                        color: 'var(--text-on-hero)',
+                      }}
+                    >
+                      {es
+                        ? 'Calibra tu Elo real con precisión'
+                        : 'Calibrate your true starting Elo'}
+                    </h1>
+                    <p
+                      style={{
+                        fontSize: '0.88rem',
+                        color: 'var(--text-on-hero-muted)',
+                      }}
+                    >
+                      {es
+                        ? 'Resuelve entre 12 y 15 posiciones adaptativas sin pistas. La dificultad se ajusta en vivo según tu precisión y tiempo.'
+                        : 'Solve 12 to 15 adaptive blind positions with no spoilers. Difficulty adjusts live to your accuracy, tries, and solve speed.'}
+                    </p>
+                  </div>
+                  <img
+                    src={heroPiecesImg}
+                    width={1152}
+                    height={864}
+                    decoding="async"
+                    fetchPriority="high"
+                    alt={
+                      es
+                        ? 'Piezas de ajedrez de obsidiana sobre un tablero'
+                        : 'Sculpted obsidian chess pieces on a chessboard'
+                    }
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      minHeight: 210,
+                      maxHeight: 270,
+                      objectFit: 'cover',
+                    }}
+                  />
+                </div>
               </div>
 
-              {/* Experience Level Self-Anchor */}
-              <div>
-                <div className="eq-display-kicker" style={{ marginBottom: 10 }}>
-                  {es
-                    ? '¿Cuál describe mejor tu experiencia actual?'
-                    : 'Which best describes your current chess experience?'}
+              <div className="eq-card eq-stack">
+                {!cloudUser && (
+                  <div
+                    className="eq-card eq-card--subtle eq-row-between"
+                    style={{ padding: '10px 14px', flexWrap: 'wrap', gap: 10 }}
+                  >
+                    <span style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                      {es ? '¿Ya tienes cuenta en la nube?' : 'Returning player?'}
+                    </span>
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      disabled={!canSignInWithGoogle}
+                      onClick={startGoogleSignIn}
+                    >
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      {t(locale, 'profileCloudSignIn')}
+                    </button>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="onb-gamertag"
+                    className="eq-display-kicker"
+                    style={{ display: 'block', marginBottom: 8 }}
+                  >
+                    {t(locale, 'onboardingNameLabel')}
+                  </label>
+                  <input
+                    id="onb-gamertag"
+                    type="text"
+                    maxLength={20}
+                    className="eq-input"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t(locale, 'onboardingNamePlaceholder')}
+                  />
                 </div>
-                <div className="eq-grid-2" style={{ gap: 10 }}>
-                  {EXPERIENCE_OPTIONS.map((opt) => {
-                    const active = experience === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setExperience(opt.id);
-                          soundEngine.play('click');
-                        }}
-                        className="eq-card"
-                        style={{
-                          padding: 13,
-                          textAlign: 'left',
-                          borderColor: active
-                            ? 'var(--eq-forest-700)'
-                            : 'var(--border-subtle)',
-                          background: active
-                            ? 'rgba(30, 77, 59, 0.08)'
-                            : 'var(--bg-surface)',
-                        }}
-                      >
-                        <div className="eq-row-between" style={{ marginBottom: 2 }}>
-                          <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-                            {opt.label[user.locale]}
-                          </span>
-                          <span
-                            className="eq-mono"
+
+                {/* Experience Level Self-Anchor */}
+                <div>
+                  <div
+                    id="onb-exp-label"
+                    className="eq-display-kicker"
+                    style={{ marginBottom: 10 }}
+                  >
+                    {es
+                      ? '¿Qué describe mejor tu experiencia actual?'
+                      : 'Which best describes your current chess experience?'}
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="onb-exp-label"
+                    className="eq-grid-2"
+                    style={{ gap: 10 }}
+                  >
+                    {EXPERIENCE_OPTIONS.map((opt) => {
+                      const active = experience === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setExperience(opt.id);
+                            soundEngine.play('click');
+                          }}
+                          className="eq-card"
+                          style={{
+                            padding: 13,
+                            textAlign: 'left',
+                            borderColor: active
+                              ? 'var(--border-strong)'
+                              : 'var(--border-subtle)',
+                            background: active
+                              ? 'var(--bg-forest-subtle)'
+                              : 'var(--bg-surface)',
+                          }}
+                        >
+                          <div className="eq-row-between" style={{ marginBottom: 2 }}>
+                            <span
+                              style={{
+                                fontWeight: 700,
+                                fontSize: '0.9rem',
+                                color: active ? 'var(--text-accent)' : 'var(--text-primary)',
+                              }}
+                            >
+                              {opt.label[locale]}
+                            </span>
+                            <span
+                              className="eq-mono"
+                              style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              ~{opt.quickStartGameElo}
+                            </span>
+                          </div>
+                          <div
                             style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              color: 'var(--text-muted)',
+                              fontSize: '0.76rem',
+                              color: 'var(--text-secondary)',
                             }}
                           >
-                            ~{opt.quickStartGameElo}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.76rem',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {opt.description[user.locale]}
-                        </div>
-                      </button>
-                    );
-                  })}
+                            {opt.description[locale]}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
 
-              {/* Style preference */}
-              <div>
-                <div className="eq-display-kicker" style={{ marginBottom: 10 }}>
-                  {es
-                    ? '¿Qué estilo te emociona más sobre el tablero?'
-                    : 'Which chess style excites you most?'}
-                </div>
-                <div className="eq-grid-2" style={{ gap: 10 }}>
-                  {METHODOLOGIES.map((m) => {
-                    const active = vibe === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setVibe(m.id);
-                          soundEngine.play('click');
-                        }}
-                        className="eq-card"
-                        style={{
-                          padding: 13,
-                          textAlign: 'left',
-                          borderColor: active
-                            ? 'var(--accent-coral)'
-                            : 'var(--border-subtle)',
-                          background: active
-                            ? 'var(--eq-coral-100)'
-                            : 'var(--bg-surface)',
-                          color: active ? '#1a2c24' : 'var(--text-primary)',
-                        }}
-                      >
-                        <div
-                          style={{
-                            fontWeight: 700,
-                            fontSize: '0.9rem',
-                            marginBottom: 2,
-                          }}
-                        >
-                          {m.name[user.locale]}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.76rem',
-                            color: active ? '#4a5a53' : 'var(--text-secondary)',
-                          }}
-                        >
-                          {m.tagline[user.locale]}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div
-                className="eq-row"
-                style={{ flexWrap: 'wrap', gap: 10, paddingTop: 4 }}
-              >
-                <button
-                  id="onb-start-btn"
-                  type="button"
-                  className="eq-btn eq-btn--primary eq-btn--lg"
-                  style={{ flex: 1 }}
-                  onClick={startAdaptiveTest}
-                >
-                  {es
-                    ? 'Iniciar Test Adaptativo (12–15)'
-                    : 'Start Adaptive Placement (12–15)'}
-                  <ArrowRight size={18} />
-                </button>
-                <button
-                  id="onb-skip-btn"
-                  type="button"
-                  className="eq-btn eq-btn--outline eq-btn--lg"
-                  onClick={handleQuickStart}
-                >
-                  {es
-                    ? `Entrar Directo (~${selectedExperience.quickStartGameElo})`
-                    : `Quick Start (~${selectedExperience.quickStartGameElo})`}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* STAGE 1: ADAPTIVE GLICKO-2 BOARD ASSESSMENT */}
-        {stage === 'test' && (
-          <div className="eq-stack eq-animate-in">
-            <div>
-              <div
-                className="eq-row-between"
-                style={{ marginBottom: 8, flexWrap: 'wrap', gap: 8 }}
-              >
-                <span className="eq-display-kicker">
-                  {isFineTuning
-                    ? es
-                      ? `AJUSTE FINAL (${currentNumber}/${MAX_PLACEMENT_PUZZLES})`
-                      : `FINE-TUNING CALIBRATION (${currentNumber}/${MAX_PLACEMENT_PUZZLES})`
-                    : es
-                      ? `POSICIÓN ${currentNumber} DE ${MIN_PLACEMENT_PUZZLES}–${MAX_PLACEMENT_PUZZLES}`
-                      : `POSITION ${currentNumber} OF ${MIN_PLACEMENT_PUZZLES}–${MAX_PLACEMENT_PUZZLES}`}
-                </span>
-                <div className="eq-row" style={{ gap: 8 }}>
-                  <span className="eq-badge eq-badge--forest">
-                    {playerSide === 'w'
-                      ? es
-                        ? '⬜ Blancas mueven'
-                        : '⬜ White to move'
-                      : es
-                        ? '⬛ Negras mueven'
-                        : '⬛ Black to move'}
-                  </span>
-                  {!reveal && (
-                    <span
-                      className={`eq-badge ${
-                        triesRemaining === 1 ? 'eq-badge--coral' : 'eq-badge--gold'
-                      }`}
-                    >
-                      {es
-                        ? `${triesRemaining} ${triesRemaining === 1 ? 'intento' : 'intentos'}`
-                        : `${triesRemaining} ${triesRemaining === 1 ? 'try' : 'tries'} left`}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="eq-progress-track">
-                <div
-                  className="eq-progress-fill"
-                  style={{ width: `${Math.max(6, progressPercent)}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="eq-grid-12">
-              <div
-                className="eq-col-7"
-                style={{ maxWidth: 480, width: '100%', margin: '0 auto' }}
-              >
-                <ChessBoard
-                  fen={fen}
-                  orientation={playerSide}
-                  allowedColor={playerSide}
-                  interactive={!locked}
-                  boardTheme={user.boardTheme}
-                  lastMove={lastMove}
-                  arrows={arrows}
-                  badge={badge}
-                  onMove={handleDiagMove}
-                />
-              </div>
-
-              <div className="eq-col-5 eq-card eq-stack">
+                {/* Style preference */}
                 <div>
-                  <span
+                  <div
+                    id="onb-style-label"
                     className="eq-display-kicker"
-                    style={{ color: 'var(--accent-coral)' }}
+                    style={{ marginBottom: 10 }}
                   >
-                    {es ? 'EVALUACIÓN CIEGA · GLICKO-2' : 'BLIND ASSESSMENT · GLICKO-2'}
-                  </span>
-                  <h2 style={{ fontSize: '1.28rem', marginTop: 4 }}>
-                    {reveal
-                      ? reveal.title
-                      : playerSide === 'w'
-                        ? es
-                          ? 'Encuentra la mejor jugada (Blancas)'
-                          : 'Find the Best Move (White)'
-                        : es
-                          ? 'Encuentra la mejor jugada (Negras)'
-                          : 'Find the Best Move (Black)'}
-                  </h2>
+                    {es
+                      ? '¿Qué estilo te atrae más sobre el tablero?'
+                      : 'Which chess style fits your goal best?'}
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="onb-style-label"
+                    className="eq-grid-2"
+                    style={{ gap: 10 }}
+                  >
+                    {METHODOLOGIES.map((m) => {
+                      const active = vibe === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setVibe(m.id);
+                            soundEngine.play('click');
+                          }}
+                          className="eq-card"
+                          style={{
+                            padding: 13,
+                            textAlign: 'left',
+                            borderColor: active
+                              ? 'var(--text-coral)'
+                              : 'var(--border-subtle)',
+                            background: active
+                              ? 'var(--bg-coral-subtle)'
+                              : 'var(--bg-surface)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontWeight: 700,
+                              fontSize: '0.9rem',
+                              marginBottom: 2,
+                              color: active ? 'var(--text-coral)' : 'var(--text-primary)',
+                            }}
+                          >
+                            {m.name[locale]}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '0.76rem',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {m.tagline[locale]}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {!reveal ? (
-                  <>
-                    <div
-                      className="eq-card eq-card--subtle"
-                      style={{
-                        padding: 15,
-                        fontSize: '0.88rem',
-                        lineHeight: 1.55,
-                      }}
-                    >
-                      {feedback}
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: '0.76rem',
-                        color: 'var(--text-muted)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <ShieldAlert size={14} />
-                      {es
-                        ? 'Sin pistas en evaluación: acertar al 2.º intento otorga crédito reducido.'
-                        : 'No hints during placement: 2nd-try solves receive reduced credit.'}
-                    </div>
-
-                    <div className="eq-row" style={{ gap: 10 }}>
-                      <button
-                        type="button"
-                        className="eq-btn eq-btn--ghost"
-                        style={{ width: '100%' }}
-                        disabled={locked}
-                        onClick={handleSkipPosition}
-                      >
-                        <HelpCircle size={15} />
-                        {es ? 'No lo veo (Saltar)' : 'I don’t know (Skip)'}
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div
-                      className="eq-card eq-card--subtle"
-                      style={{
-                        padding: 15,
-                        fontSize: '0.88rem',
-                        lineHeight: 1.55,
-                        borderLeft: `4px solid ${
-                          reveal.outcome === 'clean'
-                            ? '#2f855a'
-                            : reveal.outcome === 'partial'
-                              ? '#d97706'
-                              : '#d64545'
-                        }`,
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontWeight: 800,
-                          marginBottom: 6,
-                          color:
-                            reveal.outcome === 'clean'
-                              ? '#2f855a'
-                              : reveal.outcome === 'partial'
-                                ? '#b45309'
-                                : '#c53030',
-                        }}
-                      >
-                        {reveal.outcome === 'clean'
-                          ? es
-                            ? '✓ Resuelto al primer intento'
-                            : '✓ Clean 1st-try solve'
-                          : reveal.outcome === 'partial'
-                            ? es
-                              ? `◐ Crédito parcial (${Math.round(reveal.scoreAwarded * 100)}%)`
-                              : `◐ Partial credit (${Math.round(reveal.scoreAwarded * 100)}%)`
-                            : es
-                              ? '✕ Posición fallada — solución marcada en verde'
-                              : '✕ Missed — winning move shown in green'}
-                      </div>
-                      <div>{reveal.explanation}</div>
-                    </div>
-
-                    <button
-                      id="onb-next-puzzle-btn"
-                      type="button"
-                      className="eq-btn eq-btn--primary"
-                      onClick={handleAdvanceAfterReveal}
-                    >
-                      {history.length >= MAX_PLACEMENT_PUZZLES ||
-                      (history.length >= MIN_PLACEMENT_PUZZLES &&
-                        glickoState.rd <= 102)
-                        ? es
-                          ? 'Ver mi ELO Calibrado'
-                          : 'See My Calibrated ELO'
-                        : es
-                          ? 'Siguiente Posición'
-                          : 'Next Position'}
-                      <ArrowRight size={17} />
-                    </button>
-                  </>
-                )}
+                <div
+                  className="eq-row"
+                  style={{ flexWrap: 'wrap', gap: 10, paddingTop: 4 }}
+                >
+                  <button
+                    id="onb-start-btn"
+                    type="button"
+                    className="eq-btn eq-btn--primary eq-btn--lg"
+                    style={{ flex: '1 1 240px' }}
+                    onClick={startAdaptiveTest}
+                  >
+                    {t(locale, 'onboardingStartPlacement')} (12–15)
+                    <ArrowRight size={18} aria-hidden="true" />
+                  </button>
+                  <button
+                    id="onb-skip-btn"
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--lg"
+                    style={{ flex: '0 1 auto' }}
+                    onClick={handleInstantSetup}
+                  >
+                    {es
+                      ? `Inicio inmediato (~${selectedExperience.quickStartGameElo})`
+                      : `Instant setup (~${selectedExperience.quickStartGameElo})`}
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* STAGE 2: PERSONALIZED PROFILE RESULT */}
-        {stage === 'summary' && summary && (
-          <div className="eq-card eq-stack eq-animate-pop" style={{ padding: 28 }}>
-            <div style={{ textAlign: 'center' }} className="eq-stack-sm">
-              <span
-                className="eq-badge eq-badge--forest"
-                style={{ alignSelf: 'center' }}
-              >
-                <CheckCircle2 size={14} />
-                {usedQuickStart
-                  ? es
-                    ? 'PERFIL INICIAL LISTO'
-                    : 'STARTING PROFILE READY'
-                  : es
-                    ? 'CALIBRACIÓN GLICKO-2 COMPLETADA'
-                    : 'GLICKO-2 PLACEMENT COMPLETE'}
-              </span>
-              <h1 style={{ fontSize: '1.8rem' }}>
-                {es
-                  ? `¡Listo, ${user.name}! Este es tu perfil`
-                  : `Welcome, ${user.name}! Your calibrated profile`}
-              </h1>
-            </div>
-
-            <div className="eq-grid-2" style={{ gap: 14 }}>
-              <div
-                className="eq-card eq-card--subtle"
-                style={{ textAlign: 'center' }}
-              >
-                <div className="eq-display-kicker">
-                  {es ? 'ELO Inicial de Partida' : 'Estimated Game ELO'}
-                </div>
+          {/* STAGE 1: ADAPTIVE GLICKO-2 BOARD ASSESSMENT */}
+          {stage === 'test' && (
+            <div className="eq-stack eq-animate-in">
+              <div>
                 <div
-                  className="eq-mono"
-                  style={{
-                    fontSize: '2.2rem',
-                    fontWeight: 800,
-                    color: 'var(--eq-forest-700)',
-                    margin: '6px 0 2px',
-                  }}
+                  className="eq-row-between"
+                  style={{ marginBottom: 8, flexWrap: 'wrap', gap: 8 }}
                 >
-                  {summary.gameElo}
-                  <span
+                  <div>
+                    <h1 style={{ fontSize: '1.3rem', fontWeight: 700 }}>
+                      {t(locale, 'onboardingPlacementTitle')}
+                    </h1>
+                    <span className="eq-display-kicker">
+                      {isFineTuning
+                        ? es
+                          ? `Ajuste final (${currentNumber}/${MAX_PLACEMENT_PUZZLES})`
+                          : `Fine-tuning calibration (${currentNumber}/${MAX_PLACEMENT_PUZZLES})`
+                        : tf(locale, 'onboardingPlacementProgress', {
+                            current: currentNumber,
+                            total: `${MIN_PLACEMENT_PUZZLES}–${MAX_PLACEMENT_PUZZLES}`,
+                          })}
+                    </span>
+                  </div>
+                  <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <span className="eq-badge eq-badge--forest">
+                      {playerSide === 'w'
+                        ? `${t(locale, 'white')} ${es ? 'mueven' : 'to move'}`
+                        : `${t(locale, 'black')} ${es ? 'mueven' : 'to move'}`}
+                    </span>
+                    {!reveal && (
+                      <span
+                        className={`eq-badge ${
+                          triesRemaining === 1 ? 'eq-badge--coral' : 'eq-badge--gold'
+                        }`}
+                      >
+                        {es
+                          ? `${triesRemaining} ${triesRemaining === 1 ? 'intento' : 'intentos'}`
+                          : `${triesRemaining} ${triesRemaining === 1 ? 'try' : 'tries'} left`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="eq-progress-track">
+                  <div
+                    className="eq-progress-fill"
+                    style={{ width: `${Math.max(6, progressPercent)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="eq-grid-12">
+                <div className="eq-col-7 eq-board-stage" style={{ maxWidth: 480 }}>
+                  <ChessBoard
+                    fen={fen}
+                    orientation={playerSide}
+                    allowedColor={playerSide}
+                    interactive={!locked}
+                    boardTheme={user.boardTheme}
+                    showCoordinates={user.showCoordinates}
+                    locale={locale}
+                    lastMove={lastMove}
+                    arrows={arrows}
+                    badge={badge}
+                    onMove={handleDiagMove}
+                  />
+                </div>
+
+                <div className="eq-col-5 eq-card eq-stack">
+                  <div>
+                    <span
+                      className="eq-display-kicker"
+                      style={{ color: 'var(--text-coral)' }}
+                    >
+                      {es ? 'Evaluación adaptativa · Glicko-2' : 'Blind assessment · Glicko-2'}
+                    </span>
+                    <h2 style={{ fontSize: '1.22rem', marginTop: 4 }}>
+                      {reveal
+                        ? reveal.title
+                        : playerSide === 'w'
+                          ? es
+                            ? 'Encuentra la mejor jugada (Blancas)'
+                            : 'Find the best move (White)'
+                          : es
+                            ? 'Encuentra la mejor jugada (Negras)'
+                            : 'Find the best move (Black)'}
+                    </h2>
+                  </div>
+
+                  <div aria-live="polite" aria-atomic="true" className="eq-stack-sm">
+                    {!reveal ? (
+                      <>
+                        <div
+                          className="eq-card eq-card--subtle"
+                          style={{
+                            padding: 15,
+                            fontSize: '0.88rem',
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          {feedback}
+                        </div>
+
+                        <div
+                          style={{
+                            fontSize: '0.76rem',
+                            color: 'var(--text-muted)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <ShieldAlert size={14} aria-hidden="true" />
+                          {es
+                            ? 'Sin pistas durante la prueba: acertar al 2.º intento otorga crédito reducido.'
+                            : 'No hints during placement: 2nd-try solves receive reduced credit.'}
+                        </div>
+
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--ghost eq-btn--full"
+                          disabled={locked}
+                          onClick={handleSkipPosition}
+                        >
+                          <HelpCircle size={15} aria-hidden="true" />
+                          {es ? 'No lo veo (Saltar)' : 'I do not see it (Skip)'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div
+                          className="eq-card eq-card--subtle"
+                          style={{
+                            padding: 15,
+                            fontSize: '0.88rem',
+                            lineHeight: 1.55,
+                            borderLeft: `4px solid ${
+                              reveal.outcome === 'clean'
+                                ? 'var(--eq-best)'
+                                : reveal.outcome === 'partial'
+                                  ? 'var(--eq-inaccuracy)'
+                                  : 'var(--eq-blunder)'
+                            }`,
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontWeight: 700,
+                              marginBottom: 6,
+                              color:
+                                reveal.outcome === 'clean'
+                                  ? 'var(--text-accent)'
+                                  : reveal.outcome === 'partial'
+                                    ? 'var(--text-warning)'
+                                    : 'var(--text-danger)',
+                            }}
+                          >
+                            {reveal.outcome === 'clean'
+                              ? es
+                                ? `${t(locale, 'onboardingSolved')} al primer intento`
+                                : `${t(locale, 'onboardingSolved')} on 1st try`
+                              : reveal.outcome === 'partial'
+                                ? es
+                                  ? `Crédito parcial (${Math.round(reveal.scoreAwarded * 100)}%)`
+                                  : `Partial credit (${Math.round(reveal.scoreAwarded * 100)}%)`
+                                : es
+                                  ? `${t(locale, 'onboardingMissed')}. Solución marcada en verde.`
+                                  : `${t(locale, 'onboardingMissed')}. Winning move shown in green.`}
+                          </div>
+                          <div>{reveal.explanation}</div>
+                        </div>
+
+                        <button
+                          id="onb-next-puzzle-btn"
+                          type="button"
+                          className="eq-btn eq-btn--primary eq-btn--full"
+                          onClick={handleAdvanceAfterReveal}
+                        >
+                          {history.length >= MAX_PLACEMENT_PUZZLES ||
+                          (history.length >= MIN_PLACEMENT_PUZZLES && glickoState.rd <= 102)
+                            ? t(locale, 'onboardingFinish')
+                            : t(locale, 'onboardingNextPuzzle')}
+                          <ArrowRight size={17} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Persistent Exit Controls so no player is ever trapped in the CAT test */}
+                  <div
+                    className="eq-row"
                     style={{
-                      fontSize: '0.95rem',
-                      fontWeight: 700,
-                      color: 'var(--text-muted)',
-                      marginLeft: 6,
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border-subtle)',
                     }}
                   >
-                    ±{summary.gameRd}
-                  </span>
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      style={{ flex: '1 1 140px' }}
+                      onClick={handleInstantSetup}
+                    >
+                      {es ? 'Cambiar a inicio inmediato' : 'Switch to instant setup'}
+                    </button>
+                    {isRetaking ? (
+                      <button
+                        type="button"
+                        className="eq-btn eq-btn--ghost eq-btn--sm"
+                        onClick={handleCancelAndReturnToProfile}
+                      >
+                        {es ? 'Cancelar y volver al perfil' : 'Cancel & return to profile'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="eq-btn eq-btn--ghost eq-btn--sm"
+                        onClick={handleBackToSetup}
+                      >
+                        {t(locale, 'cancel')}
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div
-                  style={{
-                    fontSize: '0.8rem',
-                    color: 'var(--text-secondary)',
-                    marginBottom: 6,
-                  }}
+              </div>
+            </div>
+          )}
+
+          {/* STAGE 2: PERSONALIZED PROFILE RESULT */}
+          {stage === 'summary' && summary && (
+            <div className="eq-card eq-stack eq-animate-pop" style={{ padding: 28 }}>
+              <div style={{ textAlign: 'center' }} className="eq-stack-sm">
+                <span
+                  className="eq-badge eq-badge--forest"
+                  style={{ alignSelf: 'center' }}
                 >
-                  {getPlayerTier(summary.gameElo, user.locale)} ·{' '}
-                  {es ? 'Provisional' : 'Provisional'}
+                  <CheckCircle2 size={14} aria-hidden="true" />
+                  {usedInstantSetup
+                    ? es
+                      ? 'Perfil inicial listo'
+                      : 'Starting profile ready'
+                    : es
+                      ? 'Calibración Glicko-2 completada'
+                      : 'Glicko-2 placement complete'}
+                </span>
+                <h1 style={{ fontSize: '1.75rem' }}>
+                  {es
+                    ? `${t(locale, 'onboardingResultTitle')}, ${user.name}`
+                    : `${t(locale, 'onboardingResultTitle')}, ${user.name}`}
+                </h1>
+              </div>
+
+              <div className="eq-grid-2" style={{ gap: 14 }}>
+                <div className="eq-card eq-card--subtle" style={{ textAlign: 'center' }}>
+                  <div className="eq-display-kicker">{t(locale, 'onboardingResultElo')}</div>
+                  <div
+                    className="eq-mono"
+                    style={{
+                      fontSize: '2.2rem',
+                      fontWeight: 700,
+                      color: 'var(--text-accent)',
+                      margin: '6px 0 2px',
+                    }}
+                  >
+                    {summary.gameElo}
+                    <span
+                      style={{
+                        fontSize: '0.95rem',
+                        fontWeight: 700,
+                        color: 'var(--text-muted)',
+                        marginLeft: 6,
+                      }}
+                    >
+                      ±{summary.gameRd}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '0.8rem',
+                      color: 'var(--text-secondary)',
+                      marginBottom: 6,
+                    }}
+                  >
+                    {getPlayerTier(summary.gameElo, locale)} · Provisional
+                  </div>
+                  {!usedInstantSetup && (
+                    <div
+                      style={{
+                        fontSize: '0.73rem',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {es
+                        ? `Nivel táctico en ejercicios: ${summary.puzzleRating} · Confianza ${summary.confidencePercent}%`
+                        : `Tactical puzzle rating: ${summary.puzzleRating} · ${summary.confidencePercent}% confidence`}
+                    </div>
+                  )}
                 </div>
-                {!usedQuickStart && (
+
+                <div className="eq-card eq-card--subtle" style={{ textAlign: 'center' }}>
+                  <div className="eq-display-kicker">
+                    {es ? 'Metodología recomendada' : 'Recommended methodology'}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '1.15rem',
+                      fontWeight: 700,
+                      margin: '10px 0 6px',
+                    }}
+                  >
+                    {selectedMethod.name[locale]}
+                  </div>
+                  <span className="eq-badge eq-badge--coral">
+                    {tf(locale, 'onboardingMatchPercent', {
+                      pct: user.methodologyScores[selectedMethod.id],
+                    })}
+                  </span>
                   <div
                     style={{
                       fontSize: '0.73rem',
                       color: 'var(--text-muted)',
+                      marginTop: 8,
                     }}
                   >
                     {es
-                      ? `Nivel táctico en puzzles: ${summary.puzzleRating} · Confianza ${summary.confidencePercent}%`
-                      : `Tactical puzzle rating: ${summary.puzzleRating} · ${summary.confidencePercent}% confidence`}
+                      ? 'Tus primeras 5 partidas contra Stockfish 19 afinarán tu Elo.'
+                      : 'Your first 5 games against Stockfish 19 will refine your Elo.'}
                   </div>
-                )}
-              </div>
-
-              <div
-                className="eq-card eq-card--subtle"
-                style={{ textAlign: 'center' }}
-              >
-                <div className="eq-display-kicker">
-                  {es ? 'Tu Mejor Metodología' : 'Best Methodology Match'}
-                </div>
-                <div
-                  style={{
-                    fontSize: '1.15rem',
-                    fontWeight: 800,
-                    margin: '10px 0 6px',
-                  }}
-                >
-                  {selectedMethod.name[user.locale]}
-                </div>
-                <span className="eq-badge eq-badge--coral">
-                  {user.methodologyScores[selectedMethod.id]}% Match
-                </span>
-                <div
-                  style={{
-                    fontSize: '0.73rem',
-                    color: 'var(--text-muted)',
-                    marginTop: 8,
-                  }}
-                >
-                  {es
-                    ? 'Tus primeras 5 partidas vs Stockfish 19 afinarán tu ELO rápidamente.'
-                    : 'Your first 5 games vs Stockfish 19 will fine-tune your ELO quickly.'}
                 </div>
               </div>
-            </div>
 
-            {!usedQuickStart && (
-              <div
-                className="eq-card eq-card--subtle"
-                style={{ padding: 16 }}
-              >
-                <div
-                  className="eq-row-between"
-                  style={{ flexWrap: 'wrap', gap: 10, marginBottom: 10 }}
-                >
-                  <span className="eq-display-kicker">
-                    <Target size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-                    {es ? 'RESUMEN DE LA PRUEBA' : 'ASSESSMENT BREAKDOWN'}
-                  </span>
-                  <span
-                    className="eq-mono"
+              {!usedInstantSetup && (
+                <div className="eq-card eq-card--subtle" style={{ padding: 16 }}>
+                  <div
+                    className="eq-row-between"
+                    style={{ flexWrap: 'wrap', gap: 10, marginBottom: 10 }}
+                  >
+                    <span className="eq-display-kicker">
+                      <Target
+                        size={13}
+                        aria-hidden="true"
+                        style={{ verticalAlign: 'middle', marginRight: 5 }}
+                      />
+                      {es ? 'Resumen de la prueba' : 'Assessment breakdown'}
+                    </span>
+                    <span
+                      className="eq-mono"
+                      style={{
+                        fontSize: '0.76rem',
+                        color: 'var(--text-secondary)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                      }}
+                    >
+                      <Clock size={13} aria-hidden="true" />
+                      {es
+                        ? `Promedio ${summary.avgSolveTimeSec}s / posición`
+                        : `Avg ${summary.avgSolveTimeSec}s / position`}
+                    </span>
+                  </div>
+                  <div
                     style={{
-                      fontSize: '0.76rem',
-                      color: 'var(--text-secondary)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: 10,
+                      textAlign: 'center',
                     }}
                   >
-                    <Clock size={13} />
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 12,
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <div
+                        className="eq-mono"
+                        style={{
+                          fontSize: '1.2rem',
+                          fontWeight: 700,
+                          color: 'var(--text-accent)',
+                        }}
+                      >
+                        {summary.cleanSolves}/{summary.totalPuzzles}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {es ? 'Al 1.º intento' : '1st-try clean'}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 12,
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <div
+                        className="eq-mono"
+                        style={{
+                          fontSize: '1.2rem',
+                          fontWeight: 700,
+                          color: 'var(--text-warning)',
+                        }}
+                      >
+                        {summary.partialSolves}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {es ? 'Parciales / 2.º' : 'Partial / 2nd try'}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 12,
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <div
+                        className="eq-mono"
+                        style={{
+                          fontSize: '1.2rem',
+                          fontWeight: 700,
+                          color: 'var(--text-danger)',
+                        }}
+                      >
+                        {summary.misses}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {es ? 'Falladas / Saltadas' : 'Missed / Skipped'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="eq-card eq-card--forest" style={{ padding: 22 }}>
+                <div
+                  style={{
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    opacity: 0.9,
+                    marginBottom: 10,
+                  }}
+                >
+                  {es ? 'Tu plan de entrenamiento de 14 días' : 'Your 14-day training roadmap'}
+                </div>
+                <ul
+                  style={{
+                    margin: '0 0 18px',
+                    paddingLeft: 18,
+                    fontSize: '0.88rem',
+                    color: 'var(--text-on-hero-muted)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <li>
                     {es
-                      ? `Promedio ${summary.avgSolveTimeSec}s / posición`
-                      : `Avg ${summary.avgSolveTimeSec}s / position`}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, 1fr)',
-                    gap: 10,
-                    textAlign: 'center',
-                  }}
+                      ? `Enfoque principal: ${selectedMethod.focus.es.join(', ')}.`
+                      : `Core focus: ${selectedMethod.focus.en.join(', ')}.`}
+                  </li>
+                  <li>
+                    {es
+                      ? `Meta realista en 14 días: ${summary.gameElo + 120} Elo combinando partidas contra Stockfish 19 y repasos SM-2.`
+                      : `Realistic 14-day target: ${summary.gameElo + 120} Elo via Stockfish 19 coaching and SM-2 drills.`}
+                  </li>
+                  <li>
+                    {es
+                      ? 'Tu Elo de partida es conservador respecto al nivel táctico para reflejar partidas reales.'
+                      : 'Your game Elo is calibrated conservatively below puzzle strength to match real-game performance.'}
+                  </li>
+                </ul>
+
+                <button
+                  id="onb-enter-academy-btn"
+                  type="button"
+                  className="eq-btn eq-btn--hero-outline"
+                  onClick={completeOnboarding}
                 >
-                  <div
-                    style={{
-                      padding: 10,
-                      borderRadius: 12,
-                      background: 'var(--bg-surface)',
-                    }}
-                  >
-                    <div
-                      className="eq-mono"
-                      style={{
-                        fontSize: '1.2rem',
-                        fontWeight: 800,
-                        color: '#2f855a',
-                      }}
-                    >
-                      {summary.cleanSolves}/{summary.totalPuzzles}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      {es ? 'Al 1.º intento' : '1st-try clean'}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      padding: 10,
-                      borderRadius: 12,
-                      background: 'var(--bg-surface)',
-                    }}
-                  >
-                    <div
-                      className="eq-mono"
-                      style={{
-                        fontSize: '1.2rem',
-                        fontWeight: 800,
-                        color: '#b45309',
-                      }}
-                    >
-                      {summary.partialSolves}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      {es ? 'Parciales / 2.º' : 'Partial / 2nd try'}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      padding: 10,
-                      borderRadius: 12,
-                      background: 'var(--bg-surface)',
-                    }}
-                  >
-                    <div
-                      className="eq-mono"
-                      style={{
-                        fontSize: '1.2rem',
-                        fontWeight: 800,
-                        color: '#c53030',
-                      }}
-                    >
-                      {summary.misses}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      {es ? 'Falladas / Saltadas' : 'Missed / Skipped'}
-                    </div>
-                  </div>
-                </div>
+                  <span>
+                    {t(locale, 'onboardingEnterAcademy')} (+{usedInstantSetup ? 25 : 75} XP)
+                  </span>
+                  <ArrowRight size={19} aria-hidden="true" />
+                </button>
               </div>
-            )}
-
-            <div className="eq-card eq-card--forest" style={{ padding: 22 }}>
-              <div
-                style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 700,
-                  opacity: 0.85,
-                  marginBottom: 10,
-                }}
-              >
-                {es
-                  ? 'TU PLAN PERSONALIZADO (14 DÍAS)'
-                  : 'YOUR 14-DAY TRAINING ROADMAP'}
-              </div>
-              <ul
-                style={{
-                  margin: '0 0 18px',
-                  paddingLeft: 18,
-                  fontSize: '0.88rem',
-                  color: 'var(--text-on-hero-muted)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <li>
-                  {es
-                    ? `Enfoque principal: ${selectedMethod.focus.es.join(', ')}.`
-                    : `Core focus: ${selectedMethod.focus.en.join(', ')}.`}
-                </li>
-                <li>
-                  {es
-                    ? `Meta realista en 14 días: ${summary.gameElo + 120} ELO combinando partidas vs Stockfish 19 y drills SM-2.`
-                    : `Realistic 14-day target: ${summary.gameElo + 120} ELO via Stockfish 19 coaching & SM-2 drills.`}
-                </li>
-                <li>
-                  {es
-                    ? 'Tu ELO de partida es conservador respecto al nivel de puzzles para reflejar partidas reales.'
-                    : 'Your Game ELO is calibrated conservatively below puzzle strength to match real-game performance.'}
-                </li>
-              </ul>
-
-              <button
-                id="onb-enter-academy-btn"
-                type="button"
-                className="eq-btn eq-btn--hero-outline"
-                onClick={completeOnboarding}
-              >
-                <span>
-                  {es
-                    ? `Entrar a mi Academia (+${usedQuickStart ? 25 : 75} XP)`
-                    : `Enter My Academy (+${usedQuickStart ? 25 : 75} XP)`}
-                </span>
-                <ArrowRight size={19} />
-              </button>
             </div>
-          </div>
-        )}
+          )}
+        </main>
       </div>
+
+      {/* Semantic Legal Footer */}
+      <footer
+        className="eq-row"
+        style={{
+          marginTop: 24,
+          gap: 14,
+          justifyContent: 'center',
+          flexWrap: 'wrap',
+          fontSize: '0.76rem',
+          color: 'var(--text-muted)',
+        }}
+      >
+        <a
+          href={privacyHref}
+          onClick={openLegal('privacy')}
+          style={{ color: 'var(--text-muted)', textDecoration: 'underline' }}
+        >
+          {t(locale, 'profilePrivacyPolicy')}
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          href={termsHref}
+          onClick={openLegal('terms')}
+          style={{ color: 'var(--text-muted)', textDecoration: 'underline' }}
+        >
+          {t(locale, 'profileTermsOfService')}
+        </a>
+      </footer>
+
+      <LegalModal
+        open={legalOpen}
+        initialTab={legalTab}
+        locale={locale}
+        onClose={() => setLegalOpen(false)}
+      />
     </div>
   );
 };

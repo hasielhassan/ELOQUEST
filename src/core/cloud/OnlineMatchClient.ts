@@ -1,6 +1,7 @@
 /**
  * Framework-agnostic WebSocket client for Cloudflare Durable Object MatchRooms.
- * Handles seatToken persistence across reconnects, automatic reconnect backoff, and typed state snapshots.
+ * Handles seatToken persistence across reconnects, offline/visibility-aware reconnect backoff,
+ * and typed state snapshots.
  */
 
 import type { PieceColor, PromotionPiece } from '../storage/types';
@@ -94,6 +95,16 @@ function saveStoredSeatToken(roomCode: string, token: string | null): void {
   }
 }
 
+function isEnvironmentReadyToConnect(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return false;
+  }
+  return true;
+}
+
 export class OnlineMatchClient {
   private ws: WebSocket | null = null;
   private roomCode = '';
@@ -103,22 +114,100 @@ export class OnlineMatchClient {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingReconnect = false;
+  private lifecycleBound = false;
+
+  private readonly handleOnline = () => {
+    this.resumeReconnectIfNeeded();
+  };
+
+  private readonly handleOffline = () => {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.pendingReconnect = true;
+    }
+  };
+
+  private readonly handleVisibilityChange = () => {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+        this.pendingReconnect = true;
+      }
+      return;
+    }
+    this.resumeReconnectIfNeeded();
+  };
 
   constructor(callbacks: OnlineClientCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+    window.addEventListener('online', this.handleOnline);
+    window.addEventListener('offline', this.handleOffline);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private unbindLifecycleListeners(): void {
+    if (!this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = false;
+    window.removeEventListener('online', this.handleOnline);
+    window.removeEventListener('offline', this.handleOffline);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private resumeReconnectIfNeeded(): void {
+    if (this.closedByUser || !this.roomCode) return;
+    if (!isEnvironmentReadyToConnect()) return;
+
+    const socketOpenOrConnecting =
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING);
+    if (socketOpenOrConnecting) return;
+
+    if (this.pendingReconnect || this.reconnectTimer) {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.pendingReconnect = false;
+      this.openSocket(true);
+    }
   }
 
   connect(roomCode: string, displayName: string): void {
     this.disconnect();
     this.closedByUser = false;
     this.reconnectAttempts = 0;
+    this.pendingReconnect = false;
     this.roomCode = roomCode.trim().toUpperCase();
     this.displayName = displayName.trim() || 'Player';
+    this.bindLifecycleListeners();
     this.openSocket(false);
   }
 
   private openSocket(isReconnect: boolean): void {
     if (this.closedByUser || !this.roomCode) return;
+
+    // Pause reconnect attempts while offline or backgrounded so we do not burn retry budget
+    if (!isEnvironmentReadyToConnect()) {
+      this.pendingReconnect = true;
+      this.callbacks.onStatus('reconnecting');
+      return;
+    }
+
+    this.pendingReconnect = false;
     this.callbacks.onStatus(isReconnect ? 'reconnecting' : 'connecting');
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -136,6 +225,7 @@ export class OnlineMatchClient {
 
       ws.onopen = () => {
         this.reconnectAttempts = 0;
+        this.pendingReconnect = false;
         this.callbacks.onStatus('connected');
         const storedToken = readStoredSeatToken(this.roomCode);
         if (storedToken && ws.readyState === WebSocket.OPEN) {
@@ -177,6 +267,9 @@ export class OnlineMatchClient {
       };
 
       ws.onclose = (ev) => {
+        if (this.ws === ws) {
+          this.ws = null;
+        }
         if (this.pingTimer) {
           clearInterval(this.pingTimer);
           this.pingTimer = null;
@@ -185,19 +278,37 @@ export class OnlineMatchClient {
           this.callbacks.onStatus('closed');
           return;
         }
-        if (ev.code === 1008 || this.reconnectAttempts >= 6) {
+        if (ev.code === 1008) {
+          this.unbindLifecycleListeners();
           this.callbacks.onStatus('closed');
           this.callbacks.onError('Connection closed. Room may have expired.');
           return;
         }
+
+        // Wait until back online and visible without burning the 6-attempt budget
+        if (!isEnvironmentReadyToConnect()) {
+          this.pendingReconnect = true;
+          this.callbacks.onStatus('reconnecting');
+          return;
+        }
+
+        if (this.reconnectAttempts >= 6) {
+          this.unbindLifecycleListeners();
+          this.callbacks.onStatus('closed');
+          this.callbacks.onError('Connection closed. Room may have expired.');
+          return;
+        }
+
         this.reconnectAttempts += 1;
         const delayMs = Math.min(8000, 600 * Math.pow(1.6, this.reconnectAttempts));
         this.callbacks.onStatus('reconnecting');
         this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
           this.openSocket(true);
         }, delayMs);
       };
     } catch {
+      this.unbindLifecycleListeners();
       this.callbacks.onStatus('closed');
       this.callbacks.onError('Could not connect to multiplayer room.');
     }
@@ -239,6 +350,8 @@ export class OnlineMatchClient {
 
   disconnect(): void {
     this.closedByUser = true;
+    this.pendingReconnect = false;
+    this.unbindLifecycleListeners();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

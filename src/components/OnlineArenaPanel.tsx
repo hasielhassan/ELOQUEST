@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -17,9 +17,9 @@ import {
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
 import { MoveHistoryPanel } from './MoveHistoryPanel';
+import { PlayerStrip } from './PlayerStrip';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { ChessRules, STARTING_FEN } from '../core/chess/ChessRules';
-import { PIECE_UNICODE } from '../core/chess/pieces';
 import { cloudService } from '../core/cloud/CloudService';
 import {
   OnlineMatchClient,
@@ -31,10 +31,12 @@ import { t } from '../core/i18n/translations';
 import type {
   AnalyzedMoveRecord,
   GameRecord,
+  Locale,
   PieceColor,
   PromotionPiece,
 } from '../core/storage/types';
-import { useApp } from '../state/AppContext';
+import { Modal } from '../design-system/components/Modal';
+import { getPlayRoomHref, useApp } from '../state/AppContext';
 
 interface TimeControlOption {
   id: string;
@@ -50,11 +52,38 @@ const ONLINE_TIME_CONTROLS: TimeControlOption[] = [
   { id: '0+0', label: 'Unlimited', baseSeconds: 0, incrementSeconds: 0 },
 ];
 
-function formatClockMs(ms: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+function formatOnlineTermination(termination: string | null | undefined, locale: Locale): string {
+  const es = locale === 'es';
+  const normalized = (termination ?? '').trim().toLowerCase();
+  switch (normalized) {
+    case 'checkmate':
+      return es ? 'Jaque mate' : 'Checkmate';
+    case 'stalemate':
+      return es ? 'Ahogado' : 'Stalemate';
+    case 'threefold':
+    case 'threefold_repetition':
+      return es ? 'Triple repetición' : 'Threefold repetition';
+    case 'insufficient':
+    case 'insufficient_material':
+      return es ? 'Material insuficiente' : 'Insufficient material';
+    case 'fifty_move':
+    case 'fifty-move':
+    case '50_move':
+      return es ? 'Regla de 50 jugadas' : '50-move rule';
+    case 'timeout':
+    case 'time_out':
+      return es ? 'Tiempo agotado' : 'Time out';
+    case 'resign':
+    case 'resignation':
+      return es ? 'Abandono' : 'Resignation';
+    case 'agreement':
+    case 'draw_agreement':
+      return es ? 'Tablas por acuerdo' : 'Draw by agreement';
+    case 'draw':
+      return es ? 'Tablas' : 'Draw';
+    default:
+      return es ? 'Partida finalizada' : 'Match ended';
+  }
 }
 
 interface OnlineArenaPanelProps {
@@ -79,11 +108,13 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   } = useApp();
 
   const es = user.locale === 'es';
+  const roomCodeInputId = useId();
   const [timeControl, setTimeControl] = useState<TimeControlOption>(ONLINE_TIME_CONTROLS[1]);
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('random');
   const [ratedToggle, setRatedToggle] = useState<boolean>(true);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
+  const [confirmAction, setConfirmAction] = useState<'resign' | 'leave' | null>(null);
 
   // Active online room state
   const clientRef = useRef<OnlineMatchClient | null>(null);
@@ -121,6 +152,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     setInviteUrl('');
     setConnStatus('idle');
     setViewPly(0);
+    setConfirmAction(null);
     lastMovesLenRef.current = 0;
     savedFinishedKeyRef.current = '';
   }, []);
@@ -137,7 +169,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       if (!clean) return;
 
       disconnectRoom();
-      const baseInvite = `${window.location.origin}/#/arena?room=${clean}`;
+      const baseInvite = `${window.location.origin}${getPlayRoomHref(clean, user.locale)}`;
       setInviteUrl(baseInvite);
 
       const client = new OnlineMatchClient({
@@ -205,8 +237,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               const oppLabel = oppSeat
                 ? `${oppSeat.displayName}${oppSeat.tag ? `#${oppSeat.tag}` : ''}`
                 : es
-                  ? 'Oponente Online'
-                  : 'Online Opponent';
+                  ? 'Rival en línea'
+                  : 'Online opponent';
 
               const rec: GameRecord = {
                 id: `on_${Date.now()}`,
@@ -217,7 +249,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 opponentElo: oppSeat?.pvpElo ?? 1000,
                 timeControlLabel: payload.room.timeControlLabel,
                 result: myResult,
-                termination: payload.room.termination ?? 'finished',
+                termination: formatOnlineTermination(payload.room.termination, user.locale),
                 accuracy: 0,
                 eloDelta: myDelta,
                 pgn: payload.room.pgn,
@@ -247,11 +279,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       pushToast,
       recordGameResult,
       refreshCloudSession,
+      user.locale,
       user.name,
     ],
   );
 
-  // Auto-join room when opened via shared invite URL (`#/arena?room=XXXXXX`)
+  // Auto-join room when opened via shared invite URL (`/play/XXXXXX` or `/es/play/XXXXXX`)
   const autoJoinedRef = useRef<string | null>(null);
   useEffect(() => {
     if (initialRoomCode && autoJoinedRef.current !== initialRoomCode) {
@@ -295,14 +328,14 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       if (!created) {
         pushToast(
           es
-            ? 'Las salas en línea no están disponibles en este momento. Revisa tu conexión a internet.'
-            : 'Online rooms are currently unavailable. Check your internet connection.',
+            ? 'Las salas en línea no están disponibles ahora. Revisa tu conexión a internet e inténtalo de nuevo.'
+            : 'Online rooms are unavailable right now. Check your internet connection and try again.',
           'error',
         );
         return;
       }
       connectToRoom(created.roomCode);
-      setInviteUrl(created.inviteUrl);
+      setInviteUrl(`${window.location.origin}${getPlayRoomHref(created.roomCode, user.locale)}`);
     } finally {
       setBusy(false);
     }
@@ -335,7 +368,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     void navigator.clipboard?.writeText(inviteUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
-    pushToast(es ? 'Enlace de invitación copiado' : 'Invite link copied', 'xp');
+    pushToast(t(user.locale, 'arenaOnlineInviteCopied'), 'xp');
   };
 
   const handleShareInvite = async () => {
@@ -343,10 +376,10 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     if (typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: 'ELOQUEST — Live Chess Match',
+          title: es ? 'ELOQUEST: Partida de ajedrez en vivo' : 'ELOQUEST: Live chess match',
           text: es
-            ? `¡Te reto a una partida de ajedrez en ELOQUEST! Sala: ${roomEvent.room.roomCode}`
-            : `Join my live chess match on ELOQUEST! Room: ${roomEvent.room.roomCode}`,
+            ? `Únete a mi partida de ajedrez en ELOQUEST. Sala: ${roomEvent.room.roomCode}`
+            : `Join my live chess match on ELOQUEST. Room: ${roomEvent.room.roomCode}`,
           url: inviteUrl,
         });
         return;
@@ -409,88 +442,25 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   };
 
   const renderSeatBar = (color: PieceColor, seat: OnlineSeat | null) => {
-    const isTurn = room?.status === 'active' && room.turn === color;
+    const isTurn = Boolean(room?.status === 'active' && room.turn === color);
     const ms = color === 'w' ? liveWhiteMs : liveBlackMs;
     const captured = color === 'w' ? material.whiteCaptured : material.blackCaptured;
     const adv = color === 'w' ? material.whiteAdvantage : -material.whiteAdvantage;
 
     return (
-      <div
-        className="eq-card eq-row-between"
-        style={{
-          padding: '10px 14px',
-          borderColor: isTurn ? 'var(--eq-gold-500)' : 'var(--border-subtle)',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div className="eq-row" style={{ gap: 10 }}>
-          <span
-            style={{
-              width: 10,
-              height: 10,
-              borderRadius: '50%',
-              background: seat?.connected ? 'var(--eq-best)' : 'var(--text-muted)',
-              display: 'inline-block',
-            }}
-            title={seat?.connected ? 'Connected' : 'Waiting / Offline'}
-          />
-          <div>
-            <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: '0.9rem' }}>
-                {seat
-                  ? seat.displayName
-                  : es
-                    ? 'Esperando oponente…'
-                    : 'Waiting for opponent…'}
-              </strong>
-              {seat?.tag ? (
-                <span className="eq-badge eq-badge--forest eq-mono" style={{ fontSize: '0.68rem' }}>
-                  #{seat.tag}
-                </span>
-              ) : seat ? (
-                <span className="eq-badge" style={{ fontSize: '0.66rem', background: 'var(--bg-surface-subtle)', color: 'var(--text-muted)' }}>
-                  {es ? 'Invitado' : 'Guest'}
-                </span>
-              ) : null}
-              {seat?.authenticated && (
-                <span className="eq-mono" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                  PvP {seat.pvpElo}
-                </span>
-              )}
-            </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <span>{color === 'w' ? t(user.locale, 'white') : t(user.locale, 'black')}</span>
-              {captured.length > 0 && (
-                <span>
-                  ·{' '}
-                  {captured
-                    .slice(0, 8)
-                    .map((p) => PIECE_UNICODE[`${color === 'w' ? 'b' : 'w'}${p.toUpperCase()}`])
-                    .join('')}
-                  {adv > 0 ? ` +${adv}` : ''}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {room && room.baseSeconds > 0 && (
-          <div
-            className="eq-mono"
-            style={{
-              padding: '6px 12px',
-              borderRadius: 12,
-              fontWeight: 800,
-              fontSize: '0.95rem',
-              background: isTurn ? 'var(--eq-gold-500)' : 'var(--bg-surface-subtle)',
-              color: isTurn ? '#1a2c24' : 'var(--text-primary)',
-            }}
-          >
-            {formatClockMs(ms)}
-          </div>
-        )}
-      </div>
+      <PlayerStrip
+        name={seat ? seat.displayName : t(user.locale, 'arenaOnlineWaitingOpponent')}
+        subtitle={color === 'w' ? t(user.locale, 'white') : t(user.locale, 'black')}
+        tag={seat?.tag ?? null}
+        badgeText={seat && !seat.tag ? (es ? 'Invitado' : 'Guest') : null}
+        rating={seat?.authenticated ? `PvP ${seat.pvpElo}` : null}
+        avatarColor={color}
+        connectionStatus={seat ? (seat.connected ? 'connected' : 'offline') : 'offline'}
+        captured={captured}
+        advantage={adv}
+        clockMs={room && room.baseSeconds > 0 ? ms : null}
+        isTurn={isTurn}
+      />
     );
   };
 
@@ -503,53 +473,61 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
         <div className="eq-col-7 eq-card eq-stack">
           <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div className="eq-row" style={{ gap: 8 }}>
-              <Globe size={20} color="var(--eq-forest-700)" />
+              <Globe size={20} color="var(--text-accent)" aria-hidden="true" />
               <h2 style={{ fontSize: '1.2rem' }}>
-                {es ? 'Partida Online con Amigo' : 'Play Online with a Friend'}
+                {es ? 'Partida en línea con un amigo' : 'Play online with a friend'}
               </h2>
             </div>
             <span className="eq-badge eq-badge--forest">
-              <ShieldCheck size={13} />
-              {es ? 'Partida Cifrada en Vivo' : 'Encrypted Live Match'}
+              <ShieldCheck size={13} aria-hidden="true" />
+              {es ? 'Partida cifrada en vivo' : 'Encrypted live match'}
             </span>
           </div>
 
           <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
             {es
-              ? 'Crea una sala instantánea y comparte el enlace con un amigo. Jugadas, relojes y privacidad de IP gestionados en tiempo real en el borde — funciona incluso en datos móviles.'
-              : 'Create an instant match room and share the invite link with a friend. Authoritative moves, Fischer clocks, and full IP privacy over encrypted WebSockets — works reliably on mobile and school/office Wi-Fi.'}
+              ? 'Crea una sala instantánea y comparte el enlace con un amigo. Jugadas, relojes y privacidad de IP gestionados en tiempo real en el borde, incluso en datos móviles.'
+              : 'Create an instant match room and share the invite link with a friend. Authoritative moves, Fischer clocks, and IP privacy over encrypted WebSockets, even on mobile data or school Wi-Fi.'}
           </p>
 
           {!onlineAvailable && (
             <div
               className="eq-card eq-card--subtle eq-row"
-              style={{ padding: 12, gap: 10, border: '1px solid var(--eq-inaccuracy)' }}
+              role="status"
+              aria-live="polite"
+              style={{
+                padding: 12,
+                gap: 10,
+                background: 'var(--bg-warning-subtle)',
+                border: '1px solid var(--text-warning)',
+              }}
             >
-              <WifiOff size={18} color="var(--eq-inaccuracy)" />
-              <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              <WifiOff size={18} color="var(--text-warning)" aria-hidden="true" />
+              <span style={{ fontSize: '0.82rem', color: 'var(--text-primary)' }}>
                 {es
-                  ? 'Modo sin conexión o despliegue estático detectado. Las partidas con Stockfish 19 y Amigo Local siguen 100% disponibles.'
-                  : 'Offline mode or static-only host detected. Stockfish 19 AI and Local Pass & Play remain 100% available.'}
+                  ? 'Modo sin conexión o despliegue estático detectado. Las partidas contra Stockfish 19 y dos jugadores locales siguen disponibles.'
+                  : 'Offline mode or static-only host detected. Stockfish 19 AI and local pass and play remain fully available.'}
               </span>
             </div>
           )}
 
           <div>
             <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-              {es ? 'Control de Tiempo' : 'Time Control'}
+              {t(user.locale, 'arenaTimeControlLabel')}
             </div>
             <div className="eq-wrap-pills">
               {ONLINE_TIME_CONTROLS.map((tc) => (
                 <button
                   key={tc.id}
                   type="button"
+                  aria-pressed={timeControl.id === tc.id}
                   className={`eq-pill ${timeControl.id === tc.id ? 'eq-pill--active' : ''}`}
                   onClick={() => {
                     setTimeControl(tc);
                     soundEngine.play('click');
                   }}
                 >
-                  <Clock size={14} />
+                  <Clock size={14} aria-hidden="true" />
                   {tc.id === '0+0' ? t(user.locale, 'unlimited') : tc.label}
                 </button>
               ))}
@@ -559,13 +537,14 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
             <div>
               <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                {es ? 'Tu Color' : 'Your Side'}
+                {t(user.locale, 'arenaColorLabel')}
               </div>
-              <div className="eq-row" style={{ gap: 8 }}>
+              <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 {(['w', 'b', 'random'] as const).map((side) => (
                   <button
                     key={side}
                     type="button"
+                    aria-pressed={sidePref === side}
                     className={`eq-pill ${sidePref === side ? 'eq-pill--active' : ''}`}
                     onClick={() => setSidePref(side)}
                   >
@@ -580,14 +559,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             </div>
 
             <label
-              className="eq-row"
-              style={{
-                fontSize: '0.84rem',
-                fontWeight: 600,
-                cursor: cloudUser ? 'pointer' : 'not-allowed',
-                opacity: cloudUser ? 1 : 0.65,
-                paddingTop: 18,
-              }}
+              className={`eq-switch ${!cloudUser ? 'eq-switch--disabled' : ''}`}
+              style={{ paddingTop: 12 }}
             >
               <input
                 type="checkbox"
@@ -595,7 +568,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 disabled={!cloudUser}
                 onChange={(e) => setRatedToggle(e.target.checked)}
               />
-              {es ? 'Partida PvP Clasificatoria (ELO verificado)' : 'Rated PvP Match (Verified ELO)'}
+              <span className="eq-switch-track" aria-hidden="true" />
+              <span>
+                {es
+                  ? 'Partida PvP clasificatoria (Elo verificado)'
+                  : 'Rated PvP match (verified Elo)'}
+              </span>
             </label>
           </div>
 
@@ -606,8 +584,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             >
               <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                 {es
-                  ? 'Puedes jugar como invitado sin cuenta (partida amistosa). Inicia sesión opcionalmente con Google para activar ELO PvP verificado.'
-                  : 'Play right away as a guest (casual unrated). Optionally sign in with Google to enable server-verified PvP ELO.'}
+                  ? 'Juega al instante como invitado en partidas amistosas. Inicia sesión con Google para activar Elo PvP verificado.'
+                  : 'Play right away as a guest in casual rooms. Optionally sign in with Google to enable server-verified PvP Elo.'}
               </span>
               {cloudConfig?.googleAuthEnabled && (
                 <button
@@ -615,7 +593,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                   className="eq-btn eq-btn--outline eq-btn--sm"
                   onClick={() => startGoogleSignIn()}
                 >
-                  {es ? 'Iniciar con Google' : 'Sign in with Google'}
+                  {t(user.locale, 'profileCloudSignIn')}
                 </button>
               )}
             </div>
@@ -627,26 +605,27 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             disabled={busy || !onlineAvailable}
             onClick={() => void handleCreateRoom()}
           >
-            <Link2 size={18} />
+            <Link2 size={18} aria-hidden="true" />
             {busy
               ? es
                 ? 'Creando sala…'
                 : 'Creating room…'
-              : es
-                ? 'Crear Sala e Invitar Amigo'
-                : 'Create Room & Get Invite Link'}
+              : t(user.locale, 'arenaOnlineCreateRoom')}
           </button>
         </div>
 
         {/* Right Card: Join Existing Room Code */}
-        <div className="eq-col-5 eq-card eq-card--forest eq-stack" style={{ justifyContent: 'space-between' }}>
+        <div
+          className="eq-col-5 eq-card eq-card--forest eq-stack"
+          style={{ justifyContent: 'space-between' }}
+        >
           <div className="eq-stack-sm">
             <div className="eq-display-kicker" style={{ color: 'var(--eq-gold-400)' }}>
               {es ? '¿Tienes un código?' : 'Have an invite code?'}
             </div>
-            <h3 style={{ fontSize: '1.3rem' }}>
-              {es ? 'Unirse a una Sala' : 'Join a Friend’s Room'}
-            </h3>
+            <h2 style={{ fontSize: '1.3rem' }}>
+              {es ? 'Unirse a una sala' : 'Join a friend’s room'}
+            </h2>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-on-hero-muted)' }}>
               {es
                 ? 'Ingresa el código de 6 caracteres o abre directamente el enlace compartido.'
@@ -655,21 +634,29 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           </div>
 
           <div className="eq-stack-sm">
+            <label
+              htmlFor={roomCodeInputId}
+              style={{
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                color: 'var(--text-on-hero)',
+              }}
+            >
+              {t(user.locale, 'arenaOnlineRoomCode')}
+            </label>
             <input
+              id={roomCodeInputId}
               type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
               value={joinCodeInput}
               onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().slice(0, 10))}
               placeholder="K7M9Q2"
-              className="eq-mono"
+              className="eq-input eq-mono"
               style={{
-                width: '100%',
-                padding: '12px 16px',
-                borderRadius: 14,
-                border: '1.5px solid rgba(255,255,255,0.3)',
-                background: 'rgba(255,255,255,0.1)',
-                color: '#ffffff',
-                fontSize: '1.15rem',
-                fontWeight: 800,
+                fontSize: '1.1rem',
+                fontWeight: 700,
                 letterSpacing: '0.18em',
                 textAlign: 'center',
               }}
@@ -683,8 +670,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               disabled={busy || joinCodeInput.trim().length < 4 || !onlineAvailable}
               onClick={() => void handleJoinRoom()}
             >
-              <span>{es ? 'Unirse a la partida' : 'Join Live Match'}</span>
-              <Wifi size={18} />
+              <span>{t(user.locale, 'arenaOnlineJoinRoom')}</span>
+              <Wifi size={18} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -697,12 +684,23 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   const bottomColor: PieceColor = orientation;
   const topSeat = topColor === 'w' ? room.white : room.black;
   const bottomSeat = bottomColor === 'w' ? room.white : room.black;
+  const isActivePlayer =
+    room.status === 'active' && (yourRole === 'w' || yourRole === 'b');
+  const localizedTermination = formatOnlineTermination(room.termination, user.locale);
 
   const incomingDrawOffer =
-    room.status === 'active' &&
-    room.drawOfferBy &&
-    (yourRole === 'w' || yourRole === 'b') &&
+    isActivePlayer &&
+    Boolean(room.drawOfferBy) &&
     room.drawOfferBy !== yourRole;
+
+  const connStatusLabel =
+    connStatus === 'connected'
+      ? t(user.locale, 'arenaOnlineConnected')
+      : connStatus === 'reconnecting'
+        ? t(user.locale, 'arenaOnlineReconnecting')
+        : connStatus === 'connecting'
+          ? t(user.locale, 'arenaOnlineConnecting')
+          : t(user.locale, 'arenaOnlineDisconnected');
 
   return (
     <div className="eq-grid-12">
@@ -714,16 +712,22 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
               <div>
                 <div className="eq-display-kicker" style={{ color: 'var(--eq-gold-400)' }}>
-                  {es ? 'Esperando a tu oponente…' : 'Waiting for opponent to join…'}
+                  {t(user.locale, 'arenaOnlineWaitingOpponent')}
                 </div>
-                <div className="eq-row" style={{ gap: 10, marginTop: 4 }}>
-                  <span className="eq-mono" style={{ fontSize: '1.5rem', fontWeight: 800, letterSpacing: '0.14em' }}>
+                <div className="eq-row" style={{ gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
+                  <span
+                    className="eq-mono"
+                    style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '0.14em' }}
+                  >
                     {room.roomCode}
                   </span>
                   <span className="eq-badge eq-badge--gold">{room.timeControlLabel}</span>
                   {room.ratedRequested && (
-                    <span className="eq-badge" style={{ background: 'rgba(255,255,255,0.16)', color: '#fff' }}>
-                      {es ? 'PvP Clasificatoria' : 'Rated PvP'}
+                    <span
+                      className="eq-badge"
+                      style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}
+                    >
+                      {t(user.locale, 'arenaOnlineRated')}
                     </span>
                   )}
                 </div>
@@ -735,23 +739,25 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                   className="eq-btn eq-btn--coral eq-btn--sm"
                   onClick={handleCopyInvite}
                 >
-                  {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedLink ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Copy size={14} aria-hidden="true" />
+                  )}
                   {copiedLink
                     ? es
                       ? 'Copiado'
                       : 'Copied'
-                    : es
-                      ? 'Copiar Enlace'
-                      : 'Copy Invite Link'}
+                    : t(user.locale, 'arenaOnlineCopyInvite')}
                 </button>
                 <button
                   type="button"
                   className="eq-btn eq-btn--sm"
-                  style={{ background: 'rgba(255,255,255,0.14)', color: '#fff' }}
+                  style={{ background: 'rgba(255,255,255,0.14)', color: '#ffffff' }}
                   onClick={() => void handleShareInvite()}
                 >
-                  <Share2 size={14} />
-                  {es ? 'Compartir' : 'Share'}
+                  <Share2 size={14} aria-hidden="true" />
+                  {t(user.locale, 'arenaOnlineShareInvite')}
                 </button>
               </div>
             </div>
@@ -762,31 +768,33 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
         {incomingDrawOffer && (
           <div
             className="eq-card eq-row-between"
+            role="status"
+            aria-live="polite"
             style={{
               padding: '12px 16px',
-              borderColor: 'var(--eq-gold-500)',
-              background: 'var(--eq-gold-100)',
+              borderColor: 'var(--accent-gold)',
+              background: 'var(--bg-gold-subtle)',
               flexWrap: 'wrap',
               gap: 10,
             }}
           >
-            <strong style={{ fontSize: '0.88rem', color: '#1a2c24' }}>
-              {es ? 'Tu oponente ofrece tablas.' : 'Your opponent offered a draw.'}
+            <strong style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+              {es ? 'Tu rival ofrece tablas.' : 'Your opponent offered a draw.'}
             </strong>
-            <div className="eq-row" style={{ gap: 8 }}>
+            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="eq-btn eq-btn--primary eq-btn--sm"
                 onClick={() => clientRef.current?.acceptDraw()}
               >
-                {es ? 'Aceptar Tablas' : 'Accept Draw'}
+                {t(user.locale, 'arenaAcceptDraw')}
               </button>
               <button
                 type="button"
                 className="eq-btn eq-btn--outline eq-btn--sm"
                 onClick={() => clientRef.current?.declineDraw()}
               >
-                {es ? 'Rechazar' : 'Decline'}
+                {t(user.locale, 'arenaDeclineDraw')}
               </button>
             </div>
           </div>
@@ -794,16 +802,21 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
         {renderSeatBar(topColor, topSeat)}
 
-        <ChessBoard
-          fen={displayedFen}
-          orientation={orientation}
-          boardTheme={user.boardTheme}
-          showCoordinates={user.showCoordinates}
-          interactive={canPlayMove}
-          allowedColor={yourRole === 'w' || yourRole === 'b' ? yourRole : 'both'}
-          lastMove={displayedLastMove}
-          onMove={handleOnlineMove}
-        />
+        <div className="eq-board-stage">
+          <div style={{ flex: 1 }}>
+            <ChessBoard
+              fen={displayedFen}
+              orientation={orientation}
+              boardTheme={user.boardTheme}
+              showCoordinates={user.showCoordinates}
+              interactive={canPlayMove}
+              allowedColor={yourRole === 'w' || yourRole === 'b' ? yourRole : 'both'}
+              lastMove={displayedLastMove}
+              locale={user.locale}
+              onMove={handleOnlineMove}
+            />
+          </div>
+        </div>
 
         {renderSeatBar(bottomColor, bottomSeat)}
       </div>
@@ -811,11 +824,14 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       {/* Right: Match Status, Controls & Move History */}
       <div className="eq-col-4 eq-stack-sm">
         <div className="eq-card eq-stack-sm">
-          <div className="eq-row-between" style={{ gap: 8 }}>
-            <div className="eq-row" style={{ gap: 6 }}>
+          <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="eq-row" style={{ gap: 6 }} title={connStatusLabel}>
               <Wifi
                 size={15}
-                color={connStatus === 'connected' ? 'var(--eq-best)' : 'var(--eq-inaccuracy)'}
+                color={
+                  connStatus === 'connected' ? 'var(--text-accent)' : 'var(--text-warning)'
+                }
+                aria-hidden="true"
               />
               <span className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 700 }}>
                 {room.roomCode}
@@ -823,16 +839,16 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             </div>
             <span className="eq-badge eq-badge--forest">
               {room.ratedActive
-                ? es
-                  ? 'PvP Verificado'
-                  : 'Verified PvP'
-                : es
-                  ? 'Amistosa'
-                  : 'Casual'}
+                ? t(user.locale, 'arenaOnlineRated')
+                : t(user.locale, 'arenaOnlineCasual')}
             </span>
           </div>
 
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+          <div
+            role="status"
+            aria-live="polite"
+            style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}
+          >
             {room.status === 'waiting'
               ? es
                 ? 'Envía el enlace a tu amigo para comenzar.'
@@ -843,36 +859,36 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                     ? 'Es tu turno.'
                     : 'Your turn to move.'
                   : es
-                    ? 'Turno del oponente…'
+                    ? 'Turno del rival…'
                     : 'Opponent is thinking…'
                 : es
-                  ? `Partida terminada (${room.termination ?? 'fin'}).`
-                  : `Match finished (${room.termination ?? 'over'}).`}
+                  ? `Partida terminada (${localizedTermination}).`
+                  : `Match finished (${localizedTermination}).`}
           </div>
 
           {/* Game Over Summary & Rematch */}
           {room.status === 'finished' && (
             <div className="eq-card eq-card--subtle eq-stack-sm" style={{ padding: 14 }}>
-              <div style={{ fontWeight: 800, fontSize: '1rem' }}>
+              <div style={{ fontWeight: 700, fontSize: '1rem' }}>
                 {room.result === 'draw'
                   ? es
                     ? 'Tablas'
                     : 'Draw'
                   : room.result === 'white'
                     ? es
-                      ? 'Ganan las Blancas'
-                      : 'White Wins'
+                      ? 'Ganan las blancas'
+                      : 'White wins'
                     : es
-                      ? 'Ganan las Negras'
-                      : 'Black Wins'}
+                      ? 'Ganan las negras'
+                      : 'Black wins'}
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                {room.termination}
+                {localizedTermination}
               </div>
 
               {room.ratingUpdate && (yourRole === 'w' || yourRole === 'b') && (
                 <div className="eq-badge eq-badge--gold eq-mono">
-                  PvP ELO:{' '}
+                  PvP Elo:{' '}
                   {yourRole === 'w'
                     ? `${room.ratingUpdate.whiteDelta >= 0 ? '+' : ''}${room.ratingUpdate.whiteDelta} → ${room.ratingUpdate.whiteNewElo}`
                     : `${room.ratingUpdate.blackDelta >= 0 ? '+' : ''}${room.ratingUpdate.blackDelta} → ${room.ratingUpdate.blackNewElo}`}
@@ -887,14 +903,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                     disabled={room.rematchVotes.includes(yourRole)}
                     onClick={() => clientRef.current?.requestRematch()}
                   >
-                    <RefreshCw size={14} />
+                    <RefreshCw size={14} aria-hidden="true" />
                     {room.rematchVotes.includes(yourRole)
                       ? es
-                        ? 'Esperando revancha…'
-                        : 'Rematch Requested…'
-                      : es
-                        ? 'Revancha'
-                        : 'Rematch'}
+                        ? 'Revancha solicitada…'
+                        : 'Rematch requested…'
+                      : t(user.locale, 'arenaRematch')}
                   </button>
                 )}
                 {room.pgn && (
@@ -907,7 +921,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                       onReviewPgn(pgn);
                     }}
                   >
-                    <Microscope size={14} />
+                    <Microscope size={14} aria-hidden="true" />
                     {t(user.locale, 'reviewGame')}
                   </button>
                 )}
@@ -922,10 +936,10 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               className="eq-btn eq-btn--outline eq-btn--sm"
               onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
             >
-              <RotateCcw size={14} /> {t(user.locale, 'flipBoard')}
+              <RotateCcw size={14} aria-hidden="true" /> {t(user.locale, 'flipBoard')}
             </button>
 
-            {room.status === 'active' && (yourRole === 'w' || yourRole === 'b') && (
+            {isActivePlayer && (
               <>
                 <button
                   type="button"
@@ -933,21 +947,19 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                   disabled={room.drawOfferBy === yourRole}
                   onClick={() => clientRef.current?.offerDraw()}
                 >
-                  <Handshake size={14} />
+                  <Handshake size={14} aria-hidden="true" />
                   {room.drawOfferBy === yourRole
                     ? es
                       ? 'Tablas ofrecidas'
-                      : 'Draw Offered'
-                    : es
-                      ? 'Tablas'
-                      : 'Offer Draw'}
+                      : 'Draw offered'
+                    : t(user.locale, 'arenaOfferDraw')}
                 </button>
                 <button
                   type="button"
                   className="eq-btn eq-btn--danger eq-btn--sm"
-                  onClick={() => clientRef.current?.resign()}
+                  onClick={() => setConfirmAction('resign')}
                 >
-                  <Flag size={14} /> {t(user.locale, 'resign')}
+                  <Flag size={14} aria-hidden="true" /> {t(user.locale, 'resign')}
                 </button>
               </>
             )}
@@ -955,9 +967,15 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             <button
               type="button"
               className="eq-btn eq-btn--ghost eq-btn--sm"
-              onClick={disconnectRoom}
+              onClick={() => {
+                if (isActivePlayer) {
+                  setConfirmAction('leave');
+                } else {
+                  disconnectRoom();
+                }
+              }}
             >
-              {es ? 'Salir de sala' : 'Leave Room'}
+              {es ? 'Salir de la sala' : 'Leave room'}
             </button>
           </div>
         </div>
@@ -969,6 +987,65 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           onSelectPly={(ply) => setViewPly(ply)}
         />
       </div>
+
+      {/* Confirmation Guard Modal for Active PvP Match */}
+      <Modal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        closeLabel={t(user.locale, 'modalClose')}
+        title={
+          confirmAction === 'resign'
+            ? t(user.locale, 'confirmResignTitle')
+            : es
+              ? '¿Salir de la partida en curso?'
+              : 'Leave active match?'
+        }
+      >
+        <div className="eq-stack">
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', margin: 0 }}>
+            {confirmAction === 'resign'
+              ? t(user.locale, 'confirmResignBody')
+              : room.ratedActive
+                ? es
+                  ? 'Esta es una partida PvP clasificatoria en curso. Si sales ahora, tu reloj seguirá corriendo hasta que vuelvas o se agote el tiempo.'
+                  : 'This is an active rated PvP match. Leaving keeps your clock running until you reconnect or time runs out.'
+                : es
+                  ? 'Te desconectarás de la sala mientras la partida sigue en curso.'
+                  : 'You will disconnect from the room while the match is still in progress.'}
+          </p>
+          <div className="eq-row" style={{ gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="eq-btn eq-btn--outline"
+              onClick={() => setConfirmAction(null)}
+            >
+              {t(user.locale, 'cancel')}
+            </button>
+            <button
+              type="button"
+              className="eq-btn eq-btn--danger"
+              onClick={() => {
+                const action = confirmAction;
+                setConfirmAction(null);
+                if (action === 'resign') {
+                  clientRef.current?.resign();
+                } else if (action === 'leave') {
+                  disconnectRoom();
+                }
+              }}
+            >
+              {confirmAction === 'resign'
+                ? es
+                  ? 'Rendirse en la partida'
+                  : 'Resign match'
+                : es
+                  ? 'Salir de la sala'
+                  : 'Leave room'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };
+

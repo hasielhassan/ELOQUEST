@@ -1,16 +1,21 @@
-# Copy to .dev.vars for local `npm run dev:worker` development (never commit .dev.vars!)
-# In production, set these via `npx wrangler secret put <NAME>` (or Cloudflare Dashboard).
+# Copy to .dev.vars for local `npm run dev:worker` runs (do not commit it).
 
-# Public Google OAuth 2.0 Web Client ID (NO GOOGLE_CLIENT_SECRET needed!)
-# Authorized JavaScript origins in Google Cloud Console:
-#   https://eloquest.hasielhassan.com
-#   http://localhost:5173
-#   http://localhost:8787
-GOOGLE_CLIENT_ID=""
-
-# 32+ byte random server secrets (generate with: openssl rand -hex 32)
+# =============================================================================
+# 1. Sensitive Worker secrets
+# In production, set these via `npx wrangler secret put <NAME>`.
+# Generate 32-byte random hex values with: openssl rand -hex 32
+# =============================================================================
 SESSION_SECRET="dev-only-session-secret-replace-with-32-byte-random-hex"
 IDENTITY_PEPPER="dev-only-identity-pepper-replace-with-32-byte-random-hex"
 
-# Override origin locally if running dev server on localhost
+# =============================================================================
+# 2. Local overrides of public production `vars`
+# In production, configure these under `vars` in wrangler.jsonc (not secrets).
+# =============================================================================
+
+# Public Google OAuth 2.0 Web Client ID (no GOOGLE_CLIENT_SECRET needed).
+# Add http://localhost:5173 and http://localhost:8787 to Authorized JS origins.
+GOOGLE_CLIENT_ID=""
+
+# Local origin used for CORS, cookie checks, and dynamic wss:// CSP derivation.
 APP_ORIGIN="http://localhost:5173"

@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml"
+>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/es/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/learn</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/learn" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/learn" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/learn" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/es/learn</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/learn" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/learn" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/learn" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/arena</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/arena" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/arena" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/arena" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/es/arena</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/arena" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/arena" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/arena" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/privacy</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/privacy" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/privacy" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/privacy" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/es/privacy</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/privacy" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/privacy" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/privacy" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/terms</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/terms" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/terms" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/terms" />
+  </url>
+  <url>
+    <loc>https://eloquest.hasielhassan.com/es/terms</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://eloquest.hasielhassan.com/terms" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://eloquest.hasielhassan.com/es/terms" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eloquest.hasielhassan.com/terms" />
+  </url>
+</urlset>

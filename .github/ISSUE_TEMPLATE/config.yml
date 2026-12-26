@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/hasielhassan/ELOQUEST/security/advisories/new
+    about: Privately report security issues through GitHub Security Advisories instead of opening a public issue.
+  - name: Open live app
+    url: https://eloquest.hasielhassan.com
+    about: Launch the hosted ELOQUEST Progressive Web App directly in your browser.

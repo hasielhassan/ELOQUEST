@@ -21,8 +21,20 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/privacy", "/terms"]
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/",
+      "/index.html",
+      "/api/*",
+      "/privacy",
+      "/terms",
+      "/learn",
+      "/arena",
+      "/profile",
+      "/play/*",
+      "/es",
+      "/es/*"
+    ]
   },
   "routes": [
     {

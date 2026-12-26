@@ -1,7 +1,7 @@
 /**
- * Server-rendered standalone HTML pages for /privacy and /terms.
- * Crawler-friendly (zero JS required) for Google OAuth verification and direct visitors,
- * built from the exact same shared bilingual content used inside the offline PWA.
+ * Server-rendered standalone HTML pages for /privacy, /terms, /es/privacy, and /es/terms.
+ * Crawler-friendly (zero JS required) for Google OAuth verification, search engines,
+ * and direct visitors, built from the shared bilingual content used inside the offline PWA.
  */
 
 import {
@@ -21,22 +21,45 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function resolveCanonicalOrigin(request: Request, env: Env): string {
+  const configured = env.APP_ORIGIN?.trim();
+  if (configured) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      // Fall back to request origin below
+    }
+  }
+  return new URL(request.url).origin;
+}
+
 function renderLegalHtml(
   doc: LegalDocument,
   kind: 'privacy' | 'terms',
   locale: Locale,
+  origin: string,
 ): string {
   const otherLocale: Locale = locale === 'en' ? 'es' : 'en';
   const otherLabel = otherLocale === 'es' ? 'Español' : 'English';
-  const otherDocPath = kind === 'privacy' ? '/terms' : '/privacy';
+  const enUrl = `${origin}/${kind}`;
+  const esUrl = `${origin}/es/${kind}`;
+  const canonicalUrl = locale === 'es' ? esUrl : enUrl;
+  const ogLocale = locale === 'es' ? 'es_ES' : 'en_US';
+  const ogAlternate = locale === 'es' ? 'en_US' : 'es_ES';
+  const ogImage = `${origin}/og-card.png`;
+
+  const otherDocKind = kind === 'privacy' ? 'terms' : 'privacy';
+  const otherDocPath = locale === 'es' ? `/es/${otherDocKind}` : `/${otherDocKind}`;
   const otherDocLabel =
     kind === 'privacy'
       ? locale === 'es'
-        ? 'Términos de Servicio'
-        : 'Terms of Service'
+        ? 'Términos de servicio'
+        : 'Terms of service'
       : locale === 'es'
-        ? 'Política de Privacidad'
-        : 'Privacy Policy';
+        ? 'Política de privacidad'
+        : 'Privacy policy';
+  const switchLangPath = otherLocale === 'es' ? `/es/${kind}` : `/${kind}`;
+  const homePath = locale === 'es' ? '/es/' : '/';
 
   const sectionsHtml = doc.sections
     .map((sec) => {
@@ -50,9 +73,13 @@ function renderLegalHtml(
 
   const ossHtml =
     kind === 'terms'
-      ? `<section><h2>${locale === 'es' ? 'Licencias de Código Abierto' : 'Open-Source Licenses'}</h2><ul>${OPEN_SOURCE_LICENSES.map(
-          (item) =>
-            `<li><strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.license)}) — ${escapeHtml(item.notes[locale])} <a href="${escapeHtml(item.url)}" rel="noopener noreferrer">${escapeHtml(item.url)}</a></li>`,
+      ? `<section><h2>${locale === 'es' ? 'Licencias de código abierto' : 'Open-source licenses'}</h2><ul>${OPEN_SOURCE_LICENSES.map(
+          (item) => {
+            const label =
+              item.linkLabel?.[locale] ??
+              (locale === 'es' ? `Ver proyecto ${item.name}` : `View ${item.name} project`);
+            return `<li><strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.license)}): ${escapeHtml(item.notes[locale])} <a href="${escapeHtml(item.url)}" rel="noopener noreferrer">${escapeHtml(label)}</a>.</li>`;
+          },
         ).join('')}</ul></section>`
       : '';
 
@@ -62,16 +89,36 @@ function renderLegalHtml(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(doc.title)}</title>
+  <meta name="description" content="${escapeHtml(doc.subtitle)}" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <link rel="alternate" hreflang="en" href="${escapeHtml(enUrl)}" />
+  <link rel="alternate" hreflang="es" href="${escapeHtml(esUrl)}" />
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(enUrl)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="ELOQUEST" />
+  <meta property="og:title" content="${escapeHtml(doc.title)}" />
+  <meta property="og:description" content="${escapeHtml(doc.subtitle)}" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:locale" content="${ogLocale}" />
+  <meta property="og:locale:alternate" content="${ogAlternate}" />
+  <meta property="og:image" content="${escapeHtml(ogImage)}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(doc.title)}" />
+  <meta name="twitter:description" content="${escapeHtml(doc.subtitle)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImage)}" />
   <style>
     :root {
       color-scheme: light;
-      --bg: #f8faf8;
+      --bg: #f4f7f5;
       --card: #ffffff;
       --forest: #365949;
       --forest-deep: #1f3b2f;
-      --coral: #dc745e;
+      --coral: #f0927d;
       --text: #1a2c24;
-      --muted: #52685e;
+      --muted: #53675e;
       --border: #dbe4df;
     }
     body {
@@ -96,7 +143,7 @@ function renderLegalHtml(
       margin-bottom: 18px;
     }
     .brand { font-weight: 800; font-size: 1.25rem; letter-spacing: -0.02em; color: #fff; text-decoration: none; }
-    .brand span { color: #f0927d; }
+    .brand span { color: var(--coral); }
     .nav { display: flex; gap: 10px; flex-wrap: wrap; }
     .pill {
       display: inline-block;
@@ -109,8 +156,9 @@ function renderLegalHtml(
       font-weight: 600;
     }
     .pill:hover { background: rgba(255,255,255,0.14); }
+    .pill:focus-visible, a:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
     h1 { margin: 0 0 8px; font-size: 1.85rem; line-height: 1.2; }
-    .meta { font-size: 0.85rem; opacity: 0.85; }
+    .meta { font-size: 0.85rem; opacity: 0.88; }
     main { padding: 28px 20px 56px; }
     .card {
       background: var(--card);
@@ -125,22 +173,22 @@ function renderLegalHtml(
     p, li { color: #2b3f36; font-size: 0.96rem; }
     ul { padding-left: 20px; }
     li { margin-bottom: 6px; }
-    a { color: var(--forest); }
+    a { color: var(--forest-deep); font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
     <div class="wrap">
       <div class="topbar">
-        <a class="brand" href="/">ELO<span>QUEST</span></a>
-        <div class="nav">
-          <a class="pill" href="${otherDocPath}?lang=${locale}">${escapeHtml(otherDocLabel)}</a>
-          <a class="pill" href="/${kind}?lang=${otherLocale}">${escapeHtml(otherLabel)}</a>
-          <a class="pill" href="/">${locale === 'es' ? '← Volver a la App' : '← Back to App'}</a>
-        </div>
+        <a class="brand" href="${homePath}">ELO<span>QUEST</span></a>
+        <nav class="nav" aria-label="${locale === 'es' ? 'Navegación legal' : 'Legal navigation'}">
+          <a class="pill" href="${otherDocPath}">${escapeHtml(otherDocLabel)}</a>
+          <a class="pill" href="${switchLangPath}">${escapeHtml(otherLabel)}</a>
+          <a class="pill" href="${homePath}">${locale === 'es' ? '← Volver a la app' : '← Back to app'}</a>
+        </nav>
       </div>
       <h1>${escapeHtml(doc.title)}</h1>
-      <div class="meta">${locale === 'es' ? 'Fecha de vigencia' : 'Effective Date'}: ${escapeHtml(doc.effectiveDate)}</div>
+      <div class="meta">${locale === 'es' ? 'Fecha de vigencia' : 'Effective date'}: ${escapeHtml(doc.effectiveDate)}</div>
     </div>
   </header>
   <main>
@@ -156,25 +204,47 @@ function renderLegalHtml(
 </html>`;
 }
 
-export function handleLegalRoute(request: Request, env: Env, kind: 'privacy' | 'terms'): Response {
+export function handleLegalRoute(
+  request: Request,
+  env: Env,
+  kind: 'privacy' | 'terms',
+  explicitLocale?: Locale,
+): Response {
   const url = new URL(request.url);
   const langParam = url.searchParams.get('lang');
   const acceptLang = request.headers.get('Accept-Language') ?? '';
-  const locale: Locale =
-    langParam === 'es' || (!langParam && acceptLang.toLowerCase().startsWith('es'))
-      ? 'es'
-      : 'en';
+
+  let locale: Locale;
+  let negotiatedViaHeader = false;
+  if (explicitLocale) {
+    locale = explicitLocale;
+  } else if (langParam === 'es' || langParam === 'en') {
+    locale = langParam;
+  } else {
+    negotiatedViaHeader = true;
+    locale = acceptLang.toLowerCase().startsWith('es') ? 'es' : 'en';
+  }
+
   const contactEmail = env.PRIVACY_CONTACT_EMAIL || 'privacy@hasielhassan.com';
+  const origin = resolveCanonicalOrigin(request, env);
   const doc =
     kind === 'privacy'
       ? getPrivacyPolicy(locale, contactEmail)
       : getTermsOfService(locale, contactEmail);
 
-  return new Response(renderLegalHtml(doc, kind, locale), {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600',
-    },
+  const headers = new Headers({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
   });
+  if (negotiatedViaHeader) {
+    headers.set('Vary', 'Accept-Language');
+  }
+
+  return new Response(
+    request.method === 'HEAD' ? null : renderLegalHtml(doc, kind, locale, origin),
+    {
+      status: 200,
+      headers,
+    },
+  );
 }

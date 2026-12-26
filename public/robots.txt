@@ -1,0 +1,36 @@
+# ELOQUEST — Robots & AI Crawler Policy
+# https://eloquest.hasielhassan.com/
+
+# Standard search engines
+User-agent: *
+Allow: /
+Disallow: /api/
+
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+
+# AI search and real-time citation crawlers (allowed for discovery & attribution)
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+
+# AI model training crawlers (opted out)
+User-agent: GPTBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+Sitemap: https://eloquest.hasielhassan.com/sitemap.xml
