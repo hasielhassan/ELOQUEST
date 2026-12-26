@@ -1012,6 +1012,209 @@
     min-height: 40px;
     padding: 8px 10px;
   }
+
+  .eq-eval-graph-stop,
+  .eq-caps-tp-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+}
+
+/* --- P0: Premove Square Highlight --- */
+.eq-square--premove {
+  box-shadow: inset 0 0 0 3px var(--accent-coral),
+    inset 0 0 0 999px var(--bg-coral-subtle);
+  z-index: 3;
+}
+
+/* --- P0: Interactive Evaluation Timeline Graph --- */
+.eq-eval-graph {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.eq-eval-graph-canvas {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.eq-eval-graph-canvas:focus-visible {
+  outline: 3px solid var(--accent-coral);
+  outline-offset: 2px;
+}
+
+.eq-eval-graph-svg {
+  display: block;
+  width: 100%;
+  height: 112px;
+}
+
+.eq-eval-graph-dot {
+  transition: r var(--duration-fast) var(--ease-out);
+}
+
+.eq-eval-graph-stops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eq-eval-graph-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.eq-eval-graph-stop:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.eq-eval-graph-stop--active {
+  background: var(--accent-coral);
+  color: var(--text-on-coral);
+  border-color: var(--accent-coral);
+}
+
+/* --- P0: CAPS Game Review Summary --- */
+.eq-caps-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.eq-caps-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.eq-caps-side-card {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eq-caps-side-score {
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-accent);
+}
+
+.eq-caps-quality-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eq-caps-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.74rem;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+}
+
+.eq-caps-tp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  min-height: 34px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-warning-subtle);
+  color: var(--text-warning);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.eq-caps-tp-btn:hover {
+  border-color: var(--border-strong);
+}
+
+/* --- P0: Branch-to-Bot Unrated Practice Banner --- */
+.eq-branch-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-forest-subtle);
+  border: 1.5px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.eq-branch-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- P0: Semantic Network Ping Badge --- */
+.eq-ping-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-forest-subtle);
+  color: var(--text-accent);
+}
+
+.eq-ping-badge--warn {
+  background: var(--bg-warning-subtle);
+  color: var(--text-warning);
+}
+
+.eq-ping-badge--bad {
+  background: var(--bg-danger-subtle);
+  color: var(--text-danger);
 }
 
 /* --- Small-Screen Overflow Guards --- */
@@ -1055,7 +1258,10 @@
 
   .eq-eval-vertical-fill,
   .eq-eval-horizontal-fill,
-  .eq-progress-fill {
+  .eq-progress-fill,
+  .eq-eval-graph-dot,
+  .eq-eval-graph-stop,
+  .eq-caps-tp-btn {
     transition: none !important;
   }
 }

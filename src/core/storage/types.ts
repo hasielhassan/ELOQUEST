@@ -11,11 +11,14 @@ export type AppRoute = 'home' | 'learn' | 'arena' | 'profile';
 export type MethodologyId = 'tactical' | 'traps' | 'positional' | 'woodpecker';
 
 export type MoveQuality =
+  | 'book'
   | 'brilliant'
+  | 'great'
   | 'best'
   | 'good'
   | 'inaccuracy'
   | 'mistake'
+  | 'miss'
   | 'blunder';
 
 export interface MoveClassification {
@@ -182,11 +185,17 @@ export interface UserState {
   boardTheme: BoardThemeId;
   soundEnabled: boolean;
   showCoordinates: boolean;
+  /** Whether client-side premoves are enabled during live/bot matches (default true). */
+  premoveEnabled?: boolean;
   elo: number;
   /** Glicko-2 rating deviation (RD). > 95 or < 5 AI games is treated as Provisional. */
   ratingDeviation: number;
-  /** Last measured tactical puzzle rating from placement test (optional). */
+  /** Last measured tactical puzzle rating from placement test or live puzzles (optional). */
   puzzleRating?: number;
+  /** Glicko-2 rating deviation for tactical puzzle rating (default 150). */
+  puzzleRd?: number;
+  /** Glicko-2 volatility for tactical puzzle rating (default 0.06). */
+  puzzleVolatility?: number;
   xp: number;
   level: number;
   streak: number;

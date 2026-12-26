@@ -36,6 +36,10 @@ import type {
   UserState,
 } from '../core/storage/types';
 import {
+  DEFAULT_GLICKO2_VOLATILITY,
+  updateSingleMatchGlicko2,
+} from '../core/training/Glicko2';
+import {
   getLevelFromXp,
   updateRatingDeviationAfterGame,
 } from '../core/training/RatingEngine';
@@ -53,6 +57,12 @@ export interface ArenaLaunchIntent {
   fen?: string;
   reviewGameId?: string;
   roomCode?: string;
+  startFen?: string;
+  initialMoves?: string[];
+  sourceLabel?: string;
+  unratedPractice?: boolean;
+  botId?: string;
+  playerColor?: 'w' | 'b';
 }
 
 export interface LearnLaunchIntent {
@@ -90,6 +100,12 @@ interface AppContextValue {
   updateUser: (updater: (prev: UserState) => UserState) => void;
   addXp: (amount: number, reason?: string) => void;
   adjustElo: (delta: number) => void;
+  updatePuzzleRating: (
+    puzzleRating: number,
+    puzzleRd: number,
+    solved: boolean,
+  ) => { rating: number; delta: number };
+  setPremoveEnabled: (enabled: boolean) => void;
   recordPuzzleResult: (puzzleId: string, mistakes: number) => void;
   recordGameResult: (record: GameRecord) => void;
   setLocale: (locale: Locale) => void;
@@ -579,6 +595,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
+  const updatePuzzleRating = useCallback(
+    (
+      puzzleRating: number,
+      puzzleRd: number,
+      solved: boolean,
+    ): { rating: number; delta: number } => {
+      const bounds = {
+        minRating: 400,
+        maxRating: 2800,
+        minRd: 45,
+        maxRd: 350,
+      };
+      const snapshot = userRef.current;
+      const baseRating = snapshot.puzzleRating ?? snapshot.elo;
+      const baseRd = snapshot.puzzleRd ?? 150;
+      const baseVolatility = snapshot.puzzleVolatility ?? DEFAULT_GLICKO2_VOLATILITY;
+      const preview = updateSingleMatchGlicko2(
+        { rating: baseRating, rd: baseRd, volatility: baseVolatility },
+        { rating: puzzleRating, rd: puzzleRd },
+        solved ? 1 : 0,
+        bounds,
+      );
+      const previewRating = Math.round(preview.rating);
+      const previewDelta = previewRating - Math.round(baseRating);
+
+      setUser((prev) => {
+        const currentRating = prev.puzzleRating ?? prev.elo;
+        const currentRd = prev.puzzleRd ?? 150;
+        const currentVol = prev.puzzleVolatility ?? DEFAULT_GLICKO2_VOLATILITY;
+        const updated = updateSingleMatchGlicko2(
+          { rating: currentRating, rd: currentRd, volatility: currentVol },
+          { rating: puzzleRating, rd: puzzleRd },
+          solved ? 1 : 0,
+          bounds,
+        );
+        return {
+          ...prev,
+          puzzleRating: Math.round(updated.rating),
+          puzzleRd: Math.round(updated.rd),
+          puzzleVolatility: Math.round(updated.volatility * 10000) / 10000,
+        };
+      });
+
+      return { rating: previewRating, delta: previewDelta };
+    },
+    [],
+  );
+
+  const setPremoveEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, premoveEnabled: enabled }));
+  }, []);
+
   const recordPuzzleResult = useCallback((puzzleId: string, mistakes: number) => {
     const quality = mistakes === 0 ? 5 : mistakes === 1 ? 4 : 2;
     setUser((prev) => {
@@ -942,6 +1011,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       updateUser,
       addXp,
       adjustElo,
+      updatePuzzleRating,
+      setPremoveEnabled,
       recordPuzzleResult,
       recordGameResult,
       setLocale,
@@ -991,6 +1062,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       updateUser,
       addXp,
       adjustElo,
+      updatePuzzleRating,
+      setPremoveEnabled,
       recordPuzzleResult,
       recordGameResult,
       setLocale,

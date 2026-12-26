@@ -12,6 +12,7 @@ export interface OnlineSeat {
   tag: string | null;
   pvpElo: number;
   connected: boolean;
+  disconnectedAt?: number | null;
 }
 
 export interface OnlineMoveItem {
@@ -44,6 +45,7 @@ export interface OnlineRoomSnapshot {
   turn: PieceColor;
   whiteMs: number;
   blackMs: number;
+  turnStartedAt?: number | null;
   clockRunning: boolean;
   white: OnlineSeat | null;
   black: OnlineSeat | null;
@@ -51,7 +53,7 @@ export interface OnlineRoomSnapshot {
   drawOfferBy: PieceColor | null;
   rematchVotes: PieceColor[];
   winner: PieceColor | null;
-  result: 'white' | 'black' | 'draw' | null;
+  result: 'white' | 'black' | 'draw' | 'aborted' | null;
   termination: string | null;
   ratingUpdate: OnlineRatingUpdate | null;
 }
@@ -63,6 +65,26 @@ export interface OnlineRoomEventPayload {
   room: OnlineRoomSnapshot;
 }
 
+export interface OnlineTelemetry {
+  rttMs: number;
+  clockOffsetMs: number;
+}
+
+export interface OnlineMoveAppliedFrame {
+  type: 'move_applied';
+  move: OnlineMoveItem;
+  fen: string;
+  turn: PieceColor;
+  status: 'waiting' | 'active' | 'finished';
+  result: 'white' | 'black' | 'draw' | 'aborted' | null;
+  endReason: string | null;
+  moveCount: number;
+  whiteMs: number;
+  blackMs: number;
+  turnStartedAt: number | null;
+  serverTime: number;
+}
+
 export type OnlineConnectionStatus =
   | 'idle'
   | 'connecting'
@@ -70,13 +92,16 @@ export type OnlineConnectionStatus =
   | 'reconnecting'
   | 'closed';
 
-interface OnlineClientCallbacks {
+export interface OnlineClientCallbacks {
   onState: (payload: OnlineRoomEventPayload) => void;
   onStatus: (status: OnlineConnectionStatus) => void;
   onError: (message: string) => void;
+  onTelemetry?: (telemetry: OnlineTelemetry) => void;
 }
 
 const SEAT_STORAGE_PREFIX = 'eloquest_seat_';
+const ACTIVE_PING_INTERVAL_MS = 6_000;
+const IDLE_PING_INTERVAL_MS = 25_000;
 
 function readStoredSeatToken(roomCode: string): string {
   try {
@@ -114,8 +139,13 @@ export class OnlineMatchClient {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pingIntervalMs = IDLE_PING_INTERVAL_MS;
   private pendingReconnect = false;
   private lifecycleBound = false;
+
+  private lastState: OnlineRoomEventPayload | null = null;
+  private rttMs: number | null = null;
+  private clockOffsetMs = 0;
 
   private readonly handleOnline = () => {
     this.resumeReconnectIfNeeded();
@@ -146,6 +176,14 @@ export class OnlineMatchClient {
     this.callbacks = callbacks;
   }
 
+  getTelemetry(): OnlineTelemetry | null {
+    if (this.rttMs === null) return null;
+    return {
+      rttMs: Math.round(this.rttMs),
+      clockOffsetMs: Math.round(this.clockOffsetMs),
+    };
+  }
+
   private bindLifecycleListeners(): void {
     if (this.lifecycleBound || typeof window === 'undefined') return;
     this.lifecycleBound = true;
@@ -164,6 +202,36 @@ export class OnlineMatchClient {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
+  }
+
+  private sendPing(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const frame: { type: 'ping'; t0: number; rttMs?: number } = {
+      type: 'ping',
+      t0: Date.now(),
+    };
+    if (this.rttMs !== null) {
+      frame.rttMs = Math.round(this.rttMs);
+    }
+    this.ws.send(JSON.stringify(frame));
+  }
+
+  private syncPingInterval(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const desiredInterval =
+      this.lastState?.room.status === 'active'
+        ? ACTIVE_PING_INTERVAL_MS
+        : IDLE_PING_INTERVAL_MS;
+    if (this.pingTimer && this.pingIntervalMs === desiredInterval) return;
+
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.pingIntervalMs = desiredInterval;
+    this.pingTimer = setInterval(() => {
+      this.sendPing();
+    }, desiredInterval);
   }
 
   private resumeReconnectIfNeeded(): void {
@@ -231,29 +299,86 @@ export class OnlineMatchClient {
         if (storedToken && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'auth', seatToken: storedToken }));
         }
-        if (this.pingTimer) clearInterval(this.pingTimer);
-        this.pingTimer = setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ type: 'ping' }));
-          }
-        }, 25_000);
+        this.sendPing();
+        this.syncPingInterval();
       };
 
       ws.onmessage = (event) => {
         try {
           const parsed = JSON.parse(String(event.data)) as
             | ({ type: 'state' } & OnlineRoomEventPayload)
+            | OnlineMoveAppliedFrame
             | { type: 'error'; message: string }
-            | { type: 'pong'; serverTime: number };
+            | { type: 'pong'; serverTime: number; t0?: number };
 
           if (parsed.type === 'state') {
             saveStoredSeatToken(this.roomCode, parsed.seatToken);
-            this.callbacks.onState({
+            const nextPayload: OnlineRoomEventPayload = {
               serverTime: parsed.serverTime,
               yourRole: parsed.yourRole,
               seatToken: parsed.seatToken,
               room: parsed.room,
-            });
+            };
+            this.lastState = nextPayload;
+            this.syncPingInterval();
+            this.callbacks.onState(nextPayload);
+          } else if (parsed.type === 'move_applied') {
+            if (!this.lastState) return;
+            const prevRoom = this.lastState.room;
+            const alreadyApplied =
+              prevRoom.moves.length > 0 &&
+              prevRoom.moves[prevRoom.moves.length - 1].ply === parsed.move.ply;
+            const nextMoves = alreadyApplied
+              ? prevRoom.moves
+              : [...prevRoom.moves, parsed.move];
+            const nextRoom: OnlineRoomSnapshot = {
+              ...prevRoom,
+              fen: parsed.fen,
+              turn: parsed.turn,
+              status: parsed.status,
+              result: parsed.result,
+              termination: parsed.endReason ?? prevRoom.termination,
+              whiteMs: parsed.whiteMs,
+              blackMs: parsed.blackMs,
+              turnStartedAt: parsed.turnStartedAt,
+              clockRunning:
+                parsed.status === 'active' &&
+                prevRoom.baseSeconds > 0 &&
+                nextMoves.length > 0,
+              moves: nextMoves,
+              drawOfferBy: null,
+            };
+            const nextPayload: OnlineRoomEventPayload = {
+              serverTime: parsed.serverTime,
+              yourRole: this.lastState.yourRole,
+              seatToken: this.lastState.seatToken,
+              room: nextRoom,
+            };
+            this.lastState = nextPayload;
+            this.syncPingInterval();
+            this.callbacks.onState(nextPayload);
+          } else if (parsed.type === 'pong') {
+            if (
+              typeof parsed.t0 === 'number' &&
+              Number.isFinite(parsed.t0) &&
+              typeof parsed.serverTime === 'number' &&
+              Number.isFinite(parsed.serverTime)
+            ) {
+              const now = Date.now();
+              const sampleRtt = Math.max(0, Math.min(10_000, now - parsed.t0));
+              const sampleOffset = parsed.serverTime - (parsed.t0 + sampleRtt / 2);
+              if (this.rttMs === null) {
+                this.rttMs = sampleRtt;
+                this.clockOffsetMs = sampleOffset;
+              } else {
+                this.rttMs = this.rttMs * 0.75 + sampleRtt * 0.25;
+                this.clockOffsetMs = this.clockOffsetMs * 0.75 + sampleOffset * 0.25;
+              }
+              const telemetry = this.getTelemetry();
+              if (telemetry) {
+                this.callbacks.onTelemetry?.(telemetry);
+              }
+            }
           } else if (parsed.type === 'error') {
             this.callbacks.onError(parsed.message);
           }
@@ -351,6 +476,9 @@ export class OnlineMatchClient {
   disconnect(): void {
     this.closedByUser = true;
     this.pendingReconnect = false;
+    this.lastState = null;
+    this.rttMs = null;
+    this.clockOffsetMs = 0;
     this.unbindLifecycleListeners();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

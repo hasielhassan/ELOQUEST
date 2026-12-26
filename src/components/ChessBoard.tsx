@@ -6,6 +6,11 @@ import {
   type LegalMoveInfo,
 } from '../core/chess/ChessRules';
 import { PIECE_SVGS } from '../core/chess/pieces';
+import {
+  getPseudoLegalPremoveTargets,
+  needsPremovePromotion,
+  type PremoveSpec,
+} from '../core/chess/premove';
 import type {
   BoardArrow,
   BoardThemeId,
@@ -20,6 +25,10 @@ export interface ChessBoardProps {
   orientation?: PieceColor;
   interactive?: boolean;
   allowedColor?: PieceColor | 'both';
+  premoveEnabled?: boolean;
+  premoveColor?: PieceColor;
+  premove?: PremoveSpec | null;
+  onPremoveChange?: (premove: PremoveSpec | null) => void;
   boardTheme?: BoardThemeId;
   showCoordinates?: boolean;
   lastMove?: { from: string; to: string } | null;
@@ -96,6 +105,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   orientation = 'w',
   interactive = true,
   allowedColor = 'both',
+  premoveEnabled = false,
+  premoveColor,
+  premove = null,
+  onPremoveChange,
   boardTheme = 'forest',
   showCoordinates = true,
   lastMove = null,
@@ -125,6 +138,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const [actionAnnouncement, setActionAnnouncement] = useState<string>('');
 
   // Reset transient interaction state synchronously whenever the FEN changes.
+  // Parent owns `premove` execution/clearing so queued premoves are preserved here.
   if (trackedFen !== fen) {
     setTrackedFen(fen);
     setSelectedSquare(null);
@@ -153,6 +167,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const canInteractWithTurn =
     interactive && (allowedColor === 'both' || allowedColor === turn);
+  const canPremove = !interactive && Boolean(premoveEnabled && premoveColor);
 
   // Accessible promotion picker: auto-focus Queen & allow Escape to cancel.
   useEffect(() => {
@@ -181,6 +196,21 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     };
   }, [pendingPromo, es]);
 
+  // Allow Escape anywhere to cancel a queued premove.
+  useEffect(() => {
+    if (!premove || pendingPromo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedSquare(null);
+        onPremoveChange?.(null);
+        setActionAnnouncement(es ? 'Pre-jugada cancelada.' : 'Premove cancelled.');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [premove, pendingPromo, onPremoveChange, es]);
+
   const legalFromSelected = useMemo<LegalMoveInfo[]>(() => {
     if (!selectedSquare || !canInteractWithTurn) return [];
     return rules.getLegalMoves(selectedSquare);
@@ -193,6 +223,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
     return map;
   }, [legalFromSelected]);
+
+  const premoveTargetsSet = useMemo<Set<string>>(() => {
+    if (!selectedSquare || !canPremove || !premoveColor) return new Set();
+    return new Set(getPseudoLegalPremoveTargets(fen, selectedSquare, premoveColor));
+  }, [selectedSquare, canPremove, premoveColor, fen]);
+
+  const clearQueuedPremove = () => {
+    if (!premove) return;
+    onPremoveChange?.(null);
+    setActionAnnouncement(es ? 'Pre-jugada cancelada.' : 'Premove cancelled.');
+  };
 
   const attemptMove = (from: string, to: string): boolean => {
     if (!canInteractWithTurn) return false;
@@ -225,6 +266,27 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return true;
   };
 
+  const attemptPremove = (from: string, to: string): boolean => {
+    if (!canPremove || !premoveColor) return false;
+    const targets = getPseudoLegalPremoveTargets(fen, from, premoveColor);
+    if (!targets.includes(to)) return false;
+
+    const isPromo = needsPremovePromotion(fen, from, to, premoveColor);
+    const spec: PremoveSpec = isPromo ? { from, to, promotion: 'q' } : { from, to };
+    const movingPiece = rules.getPieceAt(from);
+    setSelectedSquare(null);
+    setFocusedSquare(to);
+    setActionAnnouncement(
+      movingPiece
+        ? es
+          ? `Pre-jugada en cola: ${describePiece(movingPiece, locale)} de ${from} a ${to}.`
+          : `Premove queued: ${describePiece(movingPiece, locale)} from ${from} to ${to}.`
+        : `${from} to ${to}.`,
+    );
+    onPremoveChange?.(spec);
+    return true;
+  };
+
   const handleSquareClick = (
     e: React.MouseEvent<HTMLButtonElement>,
     sq: string,
@@ -237,30 +299,64 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
 
     setFocusedSquare(sq);
-    if (!canInteractWithTurn) return;
 
-    if (selectedSquare) {
-      if (selectedSquare === sq) {
+    if (canInteractWithTurn) {
+      if (selectedSquare) {
+        if (selectedSquare === sq) {
+          setSelectedSquare(null);
+          setActionAnnouncement(es ? 'Selección cancelada.' : 'Selection cleared.');
+          return;
+        }
+        if (attemptMove(selectedSquare, sq)) {
+          return;
+        }
+      }
+
+      const piece = rules.getPieceAt(sq);
+      if (piece && piece[0] === turn) {
+        const legalCount = rules.getLegalMoves(sq).length;
+        setSelectedSquare(sq);
+        setActionAnnouncement(
+          es
+            ? `${describePiece(piece, locale)} en ${sq} seleccionado, ${legalCount} jugadas legales.`
+            : `Selected ${describePiece(piece, locale)} on ${sq}, ${legalCount} legal ${legalCount === 1 ? 'move' : 'moves'}.`,
+        );
+      } else {
         setSelectedSquare(null);
-        setActionAnnouncement(es ? 'Selección cancelada.' : 'Selection cleared.');
-        return;
       }
-      if (attemptMove(selectedSquare, sq)) {
-        return;
-      }
+      return;
     }
 
-    const piece = rules.getPieceAt(sq);
-    if (piece && piece[0] === turn) {
-      const legalCount = rules.getLegalMoves(sq).length;
-      setSelectedSquare(sq);
-      setActionAnnouncement(
-        es
-          ? `${describePiece(piece, locale)} en ${sq} seleccionado, ${legalCount} jugadas legales.`
-          : `Selected ${describePiece(piece, locale)} on ${sq}, ${legalCount} legal ${legalCount === 1 ? 'move' : 'moves'}.`,
-      );
-    } else {
-      setSelectedSquare(null);
+    if (canPremove && premoveColor) {
+      if (selectedSquare) {
+        if (selectedSquare === sq) {
+          setSelectedSquare(null);
+          setActionAnnouncement(es ? 'Selección cancelada.' : 'Selection cleared.');
+          return;
+        }
+        if (attemptPremove(selectedSquare, sq)) {
+          return;
+        }
+      }
+
+      const piece = rules.getPieceAt(sq);
+      if (piece && piece[0] === premoveColor) {
+        const targetCount = getPseudoLegalPremoveTargets(fen, sq, premoveColor).length;
+        setSelectedSquare(sq);
+        setActionAnnouncement(
+          es
+            ? `${describePiece(piece, locale)} en ${sq} seleccionado para pre-jugada, ${targetCount} destinos.`
+            : `Selected ${describePiece(piece, locale)} on ${sq} for premove, ${targetCount} targets.`,
+        );
+      } else {
+        setSelectedSquare(null);
+        clearQueuedPremove();
+      }
+      return;
+    }
+
+    if (premove) {
+      clearQueuedPremove();
     }
   };
 
@@ -295,8 +391,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     piece: string | null,
   ) => {
     if (!e.isPrimary) return;
-    if (!canInteractWithTurn || !piece || piece[0] !== turn) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    const canDragTurn = Boolean(canInteractWithTurn && piece && piece[0] === turn);
+    const canDragPremove = Boolean(
+      canPremove && premoveColor && piece && piece[0] === premoveColor,
+    );
+    if (!piece || (!canDragTurn && !canDragPremove)) return;
 
     setDrag({
       pointerId: e.pointerId,
@@ -359,9 +460,29 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (wasDragged) {
       suppressClickRef.current = true;
       suppressClickUntilRef.current = e.timeStamp + SYNTHETIC_CLICK_GUARD_MS;
-      if (targetSq && targetSq !== fromSq) {
-        attemptMove(fromSq, targetSq);
+      if (canInteractWithTurn) {
+        if (targetSq && targetSq !== fromSq) {
+          attemptMove(fromSq, targetSq);
+        }
+      } else if (canPremove) {
+        if (targetSq && targetSq !== fromSq) {
+          if (!attemptPremove(fromSq, targetSq)) {
+            setSelectedSquare(null);
+            clearQueuedPremove();
+          }
+        } else {
+          setSelectedSquare(null);
+          clearQueuedPremove();
+        }
       }
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (premove || (canPremove && selectedSquare)) {
+      e.preventDefault();
+      setSelectedSquare(null);
+      clearQueuedPremove();
     }
   };
 
@@ -373,10 +494,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (pendingPromo) return;
 
     if (e.key === 'Escape') {
-      if (selectedSquare) {
+      if (selectedSquare || premove) {
         e.preventDefault();
         setSelectedSquare(null);
-        setActionAnnouncement(es ? 'Selección cancelada.' : 'Selection cleared.');
+        if (premove) {
+          clearQueuedPremove();
+        } else {
+          setActionAnnouncement(es ? 'Selección cancelada.' : 'Selection cleared.');
+        }
       }
       return;
     }
@@ -445,6 +570,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={() => setDrag(null)}
+      onContextMenu={handleContextMenu}
     >
       <div
         className="eq-board-grid"
@@ -459,9 +585,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isLast =
               lastMove && (lastMove.from === sq || lastMove.to === sq);
             const isSelected = selectedSquare === sq;
+            const isPremoveSq = Boolean(
+              premove && (premove.from === sq || premove.to === sq),
+            );
             const isHint = hintSquare === sq;
             const isCheck = kingInCheckSq === sq;
             const legalMove = legalTargetsMap.get(sq);
+            const isPremoveTarget = !legalMove && premoveTargetsSet.has(sq);
             const isDraggingFromHere = drag?.moved && drag.from === sq;
             const isDragHover =
               Boolean(drag?.moved) && drag?.hoverSquare === sq && drag?.from !== sq;
@@ -471,6 +601,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               isLight ? 'eq-sq--light' : 'eq-sq--dark',
               isLast ? 'eq-sq--last' : '',
               isSelected ? 'eq-sq--selected' : '',
+              isPremoveSq ? 'eq-square--premove' : '',
               isHint ? 'eq-sq--hint' : '',
               isDragHover ? 'eq-sq--drag-over' : '',
               isCheck ? 'eq-sq--check' : '',
@@ -485,6 +616,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             if (isSelected) {
               labelParts.push(es ? 'seleccionada' : 'selected');
             }
+            if (isPremoveSq) {
+              labelParts.push(es ? 'pre-jugada en cola' : 'queued premove');
+            }
             if (legalMove) {
               labelParts.push(
                 piece || legalMove.isEnPassant
@@ -495,6 +629,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     ? 'jugada legal'
                     : 'legal move target',
               );
+            } else if (isPremoveTarget) {
+              labelParts.push(es ? 'destino de pre-jugada' : 'premove target');
             }
             if (isCheck) {
               labelParts.push(es ? 'en jaque' : 'in check');
@@ -511,6 +647,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 tabIndex={focusedSquare === sq ? 0 : -1}
                 data-square={sq}
                 className={classes}
+                style={
+                  isPremoveSq
+                    ? {
+                        boxShadow:
+                          'inset 0 0 0 3px var(--accent-coral), inset 0 0 0 999px var(--bg-coral-subtle)',
+                      }
+                    : undefined
+                }
                 aria-label={labelParts.join(', ')}
                 aria-pressed={isSelected || undefined}
                 onFocus={() => setFocusedSquare(sq)}
@@ -546,6 +690,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
                 {legalMove &&
                   (piece || legalMove.isEnPassant ? (
+                    <div className="eq-capture-ring" aria-hidden="true" />
+                  ) : (
+                    <div className="eq-move-dot" aria-hidden="true" />
+                  ))}
+
+                {isPremoveTarget &&
+                  (piece && premoveColor && piece[0] !== premoveColor ? (
                     <div className="eq-capture-ring" aria-hidden="true" />
                   ) : (
                     <div className="eq-move-dot" aria-hidden="true" />

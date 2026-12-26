@@ -18,13 +18,23 @@ export interface PlayerStripProps {
   clockMs?: number | null;
   /** Remaining clock time in whole seconds (convenience alias for local/AI clocks). */
   clockSeconds?: number | null;
+  /** Optional round-trip network latency in milliseconds for online matches. */
+  latencyMs?: number | null;
   isTurn: boolean;
 }
 
 const LOW_CLOCK_THRESHOLD_MS = 20_000;
 
 function formatPlayerClock(ms: number): string {
-  const safeSeconds = Math.max(0, Math.ceil(ms / 1000));
+  const clampedMs = Math.max(0, ms);
+  if (clampedMs < LOW_CLOCK_THRESHOLD_MS) {
+    const tenthsTotal =
+      clampedMs === 0 ? 0 : Math.min(199, Math.ceil(clampedMs / 100));
+    const seconds = Math.floor(tenthsTotal / 10);
+    const tenths = tenthsTotal % 10;
+    return `0:${String(seconds).padStart(2, '0')}.${tenths}`;
+  }
+  const safeSeconds = Math.ceil(clampedMs / 1000);
   const minutes = Math.floor(safeSeconds / 60);
   const seconds = safeSeconds % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -51,7 +61,7 @@ function normalizePieceKey(piece: string): string {
 /**
  * Shared Player Strip for Arena (AI / Local) and Online PvP matches.
  * Displays avatar/presence, name, rating/tag, captured pieces (lowercase PIECE_UNICODE),
- * material advantage, and active/low-time clock pill.
+ * material advantage, optional network latency pill, and active/low-time clock pill.
  */
 export const PlayerStrip: React.FC<PlayerStripProps> = ({
   name,
@@ -66,6 +76,7 @@ export const PlayerStrip: React.FC<PlayerStripProps> = ({
   advantage,
   clockMs = null,
   clockSeconds = null,
+  latencyMs = null,
   isTurn,
 }) => {
   const resolvedMs =
@@ -74,6 +85,11 @@ export const PlayerStrip: React.FC<PlayerStripProps> = ({
       : clockSeconds !== null && clockSeconds !== undefined
         ? clockSeconds * 1000
         : null;
+
+  const resolvedLatencyMs =
+    typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
+      ? Math.round(latencyMs)
+      : null;
 
   const isLowClock = resolvedMs !== null && resolvedMs < LOW_CLOCK_THRESHOLD_MS;
   const avatarLabel = avatarText || getInitials(name);
@@ -153,6 +169,31 @@ export const PlayerStrip: React.FC<PlayerStripProps> = ({
                 {subtitle}
               </span>
             )}
+            {resolvedLatencyMs !== null && (
+              <span
+                className="eq-badge eq-mono"
+                style={{
+                  fontSize: '0.68rem',
+                  fontVariantNumeric: 'tabular-nums',
+                  background:
+                    resolvedLatencyMs < 120
+                      ? 'var(--bg-forest-subtle)'
+                      : resolvedLatencyMs <= 250
+                        ? 'var(--bg-warning-subtle)'
+                        : 'var(--bg-danger-subtle)',
+                  color:
+                    resolvedLatencyMs < 120
+                      ? 'var(--text-accent)'
+                      : resolvedLatencyMs <= 250
+                        ? 'var(--text-warning)'
+                        : 'var(--text-danger)',
+                }}
+                aria-label={`Ping ${resolvedLatencyMs} ms`}
+                title={`Ping ${resolvedLatencyMs} ms`}
+              >
+                {resolvedLatencyMs} ms
+              </span>
+            )}
           </div>
 
           <div
@@ -204,10 +245,13 @@ export const PlayerStrip: React.FC<PlayerStripProps> = ({
                 ? 'eq-clock-pill--active'
                 : ''
           }`}
+          style={{ fontVariantNumeric: 'tabular-nums' }}
           aria-label={`Clock ${formatPlayerClock(resolvedMs)}`}
         >
           <Clock size={14} aria-hidden="true" />
-          <span>{formatPlayerClock(resolvedMs)}</span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {formatPlayerClock(resolvedMs)}
+          </span>
         </div>
       )}
     </div>

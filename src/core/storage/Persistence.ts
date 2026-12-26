@@ -31,11 +31,14 @@ const ALLOWED_GAME_MODES = ['stockfish', 'friend', 'online'] as const;
 const ALLOWED_COLORS: readonly PieceColor[] = ['w', 'b'];
 const ALLOWED_RESULTS = ['win', 'loss', 'draw'] as const;
 const ALLOWED_MOVE_QUALITIES: readonly MoveQuality[] = [
+  'book',
   'brilliant',
+  'great',
   'best',
   'good',
   'inaccuracy',
   'mistake',
+  'miss',
   'blunder',
 ];
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -220,8 +223,11 @@ export function createDefaultState(): UserState {
     boardTheme: 'forest',
     soundEnabled: true,
     showCoordinates: true,
+    premoveEnabled: true,
     elo: 800,
     ratingDeviation: 240,
+    puzzleRd: 150,
+    puzzleVolatility: 0.06,
     xp: 50,
     level: 1,
     streak: 1,
@@ -394,8 +400,19 @@ export function parseImportedStateJson(raw: string): UserState | null {
         typeof candidate.showCoordinates === 'boolean'
           ? candidate.showCoordinates
           : defaults.showCoordinates,
+      premoveEnabled:
+        typeof candidate.premoveEnabled === 'boolean'
+          ? candidate.premoveEnabled
+          : defaults.premoveEnabled,
       elo,
       ratingDeviation: clampInt(candidate.ratingDeviation, 45, 350, defaults.ratingDeviation),
+      puzzleRd: clampInt(candidate.puzzleRd, 45, 350, defaults.puzzleRd ?? 150),
+      puzzleVolatility: clampNum(
+        candidate.puzzleVolatility,
+        0.03,
+        0.15,
+        defaults.puzzleVolatility ?? 0.06,
+      ),
       xp,
       level,
       streak: clampInt(candidate.streak, 0, 10_000, defaults.streak),

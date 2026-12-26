@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Chess, type Square } from 'chess.js';
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   Clock,
   Cpu,
   Flag,
   Flame,
+  GitBranch,
   Globe,
   Heart,
   Lightbulb,
@@ -13,13 +16,17 @@ import {
   RefreshCw,
   RotateCcw,
   Sliders,
+  Sparkles,
   Swords,
   Undo2,
   Upload,
   Users,
+  X,
+  Zap,
 } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
+import { EvalGraph, type EvalGraphPoint } from '../components/EvalGraph';
 import { MoveHistoryPanel } from '../components/MoveHistoryPanel';
 import { OnlineArenaPanel } from '../components/OnlineArenaPanel';
 import { PlayerStrip } from '../components/PlayerStrip';
@@ -35,20 +42,38 @@ import {
   formatEngineScore,
   scoreToWhiteCp,
 } from '../core/chess/MoveClassifier';
+import {
+  identifyOpeningFromMoves,
+  isBookPosition,
+} from '../core/chess/OpeningsBook';
+import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
 import { stockfishService } from '../core/engine/StockfishService';
-import { t } from '../core/i18n/translations';
+import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type {
   AnalyzedMoveRecord,
   BoardArrow,
   EngineLine,
   EngineScore,
   GameRecord,
+  MoveQuality,
   PieceColor,
   PromotionPiece,
   Puzzle,
   SquareBadge,
 } from '../core/storage/types';
-import { buildCoachCommentary } from '../core/training/CoachAdvisor';
+import {
+  detectSacrificeMove,
+  extractMoveFacts,
+} from '../core/training/ChessFactExtractor';
+import {
+  buildCoachCommentary,
+  narrateMoveFacts,
+} from '../core/training/CoachAdvisor';
+import {
+  reviewPgnGame,
+  type GameReviewResult,
+  type ReviewProgress,
+} from '../core/training/GameReviewService';
 import { calculateEloDelta } from '../core/training/RatingEngine';
 import aiMatchImg from '../assets/ai-match.webp';
 import { Modal } from '../design-system/components/Modal';
@@ -66,7 +91,11 @@ interface TimeControlOption {
 }
 
 const TIME_CONTROLS: TimeControlOption[] = [
+  { id: '1+0', label: '1+0 Bullet', baseSeconds: 60, incrementSeconds: 0 },
+  { id: '2+1', label: '2+1 Bullet', baseSeconds: 120, incrementSeconds: 1 },
+  { id: '3+0', label: '3+0 Blitz', baseSeconds: 180, incrementSeconds: 0 },
   { id: '3+2', label: '3+2 Blitz', baseSeconds: 180, incrementSeconds: 2 },
+  { id: '5+0', label: '5+0 Blitz', baseSeconds: 300, incrementSeconds: 0 },
   { id: '10+0', label: '10 min', baseSeconds: 600, incrementSeconds: 0 },
   { id: '15+10', label: '15+10', baseSeconds: 900, incrementSeconds: 10 },
   { id: '0+0', label: 'Unlimited', baseSeconds: 0, incrementSeconds: 0 },
@@ -87,11 +116,77 @@ const BOT_PRESETS: BotPreset[] = [
   { id: 'gm', labelEn: 'Grandmaster', labelEs: 'Gran Maestro', elo: 2400 },
 ];
 
+interface BranchPracticeContext {
+  startFen: string;
+  sourceLabel: string;
+  unratedPractice: boolean;
+}
+
+interface StartMatchOptions {
+  startFen?: string;
+  sourceLabel?: string;
+  unratedPractice?: boolean;
+  botId?: string;
+  playerColor?: PieceColor;
+  playModeOverride?: PlaySubMode;
+}
+
+const CAPS_QUALITY_ORDER: ReadonlyArray<{
+  quality: MoveQuality;
+  labelKey: TranslationKey;
+  color: string;
+  bg: string;
+}> = [
+  { quality: 'brilliant', labelKey: 'moveQualityBrilliant', color: 'var(--text-accent)', bg: 'var(--bg-forest-subtle)' },
+  { quality: 'great', labelKey: 'moveQualityGreat', color: 'var(--text-gold)', bg: 'var(--bg-gold-subtle)' },
+  { quality: 'best', labelKey: 'moveQualityBest', color: 'var(--text-accent)', bg: 'var(--bg-forest-subtle)' },
+  { quality: 'book', labelKey: 'moveQualityBook', color: 'var(--text-gold)', bg: 'var(--bg-gold-subtle)' },
+  { quality: 'good', labelKey: 'moveQualityGood', color: 'var(--text-secondary)', bg: 'var(--bg-surface-subtle)' },
+  { quality: 'inaccuracy', labelKey: 'moveQualityInaccuracy', color: 'var(--text-warning)', bg: 'var(--bg-warning-subtle)' },
+  { quality: 'mistake', labelKey: 'moveQualityMistake', color: 'var(--text-coral)', bg: 'var(--bg-coral-subtle)' },
+  { quality: 'miss', labelKey: 'moveQualityMiss', color: 'var(--text-coral)', bg: 'var(--bg-coral-subtle)' },
+  { quality: 'blunder', labelKey: 'moveQualityBlunder', color: 'var(--text-danger)', bg: 'var(--bg-danger-subtle)' },
+];
+
 function formatClock(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function buildPgnFromMoves(
+  startFen: string,
+  moveList: readonly AnalyzedMoveRecord[],
+): string {
+  const chess = startFen && startFen !== STARTING_FEN ? new Chess(startFen) : new Chess();
+  for (const m of moveList) {
+    const clean = m.uci.trim().toLowerCase();
+    if (clean.length < 4) break;
+    try {
+      const applied = chess.move({
+        from: clean.slice(0, 2) as Square,
+        to: clean.slice(2, 4) as Square,
+        promotion: clean.length >= 5 ? (clean[4] as PromotionPiece) : undefined,
+      });
+      if (!applied) break;
+    } catch {
+      break;
+    }
+  }
+  return chess.pgn();
+}
+
+function extractPgnStartFen(pgn: string): string {
+  try {
+    const loader = new Chess();
+    loader.loadPgn(pgn);
+    const headerFen = loader.getHeaders().FEN;
+    if (headerFen) return headerFen;
+  } catch {
+    // Fallback to standard starting FEN
+  }
+  return STARTING_FEN;
 }
 
 export const ArenaSurface: React.FC = () => {
@@ -103,7 +198,8 @@ export const ArenaSurface: React.FC = () => {
     clearArenaIntent,
     pushToast,
     addXp,
-    adjustElo,
+    updatePuzzleRating,
+    setPremoveEnabled,
     recordGameResult,
     recordPuzzleResult,
     updateUser,
@@ -120,7 +216,7 @@ export const ArenaSurface: React.FC = () => {
   const [inMatch, setInMatch] = useState<boolean>(false);
   const [playMode, setPlayMode] = useState<PlaySubMode>('ai');
   const [botPreset, setBotPreset] = useState<BotPreset>(BOT_PRESETS[1]);
-  const [timeControl, setTimeControl] = useState<TimeControlOption>(TIME_CONTROLS[1]);
+  const [timeControl, setTimeControl] = useState<TimeControlOption>(TIME_CONTROLS[5]);
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('w');
   const [coachEnabled, setCoachEnabled] = useState<boolean>(true);
   const [autoFlipFriend, setAutoFlipFriend] = useState<boolean>(false);
@@ -128,12 +224,15 @@ export const ArenaSurface: React.FC = () => {
 
   // Active game refs/state
   const rulesRef = useRef<ChessRules>(new ChessRules());
+  const [matchStartFen, setMatchStartFen] = useState<string>(STARTING_FEN);
+  const [branchContext, setBranchContext] = useState<BranchPracticeContext | null>(null);
   const [fen, setFen] = useState<string>(STARTING_FEN);
   const [playerColor, setPlayerColor] = useState<PieceColor>('w');
   const [orientation, setOrientation] = useState<PieceColor>('w');
   const [moves, setMoves] = useState<AnalyzedMoveRecord[]>([]);
   const [viewPly, setViewPly] = useState<number>(0);
   const [evalScore, setEvalScore] = useState<EngineScore>({ type: 'cp', value: 15 });
+  const [premove, setPremove] = useState<PremoveSpec | null>(null);
   const [coachMsg, setCoachMsg] = useState<{ title: string; body: string; color?: string }>({
     title: 'Coach Nova',
     body: es
@@ -150,17 +249,37 @@ export const ArenaSurface: React.FC = () => {
     eloDelta: number;
     xpEarned: number;
     pgn: string;
+    unrated?: boolean;
   } | null>(null);
 
-  // Clocks
+  // Clocks & synchronized refs (prevents stale closures across async engine replies)
   const [whiteSec, setWhiteSec] = useState<number>(600);
   const [blackSec, setBlackSec] = useState<number>(600);
   const matchActiveRef = useRef<boolean>(false);
-  const prevEvalRef = useRef<{ score: EngineScore; bestMove: string | null }>({
+  const matchEvalTokenRef = useRef<number>(0);
+  const playerColorRef = useRef<PieceColor>('w');
+  const botPresetRef = useRef<BotPreset>(BOT_PRESETS[1]);
+  const playModeRef = useRef<PlaySubMode>('ai');
+  const branchContextRef = useRef<BranchPracticeContext | null>(null);
+  const premoveRef = useRef<PremoveSpec | null>(null);
+  const prevEvalRef = useRef<{ score: EngineScore; bestMove: string | null; pv: string[] }>({
     score: { type: 'cp', value: 15 },
     bestMove: 'e2e4',
+    pv: ['e2e4'],
   });
   const gameSavedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    playerColorRef.current = playerColor;
+    botPresetRef.current = botPreset;
+    playModeRef.current = playMode;
+    branchContextRef.current = branchContext;
+  }, [playerColor, botPreset, playMode, branchContext]);
+
+  const updatePremove = useCallback((next: PremoveSpec | null) => {
+    premoveRef.current = next;
+    setPremove(next);
+  }, []);
 
   // ==================== PUZZLE RUSH STATE ====================
   const [rushRunning, setRushRunning] = useState<boolean>(false);
@@ -178,11 +297,14 @@ export const ArenaSurface: React.FC = () => {
     score: number;
     xp: number;
     isRecord: boolean;
+    puzzleRating: number;
   } | null>(null);
 
   // ==================== STOCKFISH LAB (ANALYSIS) STATE ====================
   const labRulesRef = useRef<ChessRules>(new ChessRules());
   const labReqIdRef = useRef<number>(0);
+  const labReviewAbortRef = useRef<AbortController | null>(null);
+  const [labStartFen, setLabStartFen] = useState<string>(STARTING_FEN);
   const [labFen, setLabFen] = useState<string>(STARTING_FEN);
   const [labOrientation, setLabOrientation] = useState<PieceColor>('w');
   const [labMoves, setLabMoves] = useState<AnalyzedMoveRecord[]>([]);
@@ -193,6 +315,17 @@ export const ArenaSurface: React.FC = () => {
   const [labError, setLabError] = useState<string | null>(null);
   const [labImportText, setLabImportText] = useState<string>('');
   const [labImportOpen, setLabImportOpen] = useState<boolean>(false);
+  const [labReview, setLabReview] = useState<GameReviewResult | null>(null);
+  const [labReviewRunning, setLabReviewRunning] = useState<boolean>(false);
+  const [labReviewProgress, setLabReviewProgress] = useState<ReviewProgress | null>(null);
+  const [labReviewError, setLabReviewError] = useState<string | null>(null);
+
+  // Clean up any in-flight CAPS review on unmount
+  useEffect(() => {
+    return () => {
+      labReviewAbortRef.current?.abort();
+    };
+  }, []);
 
   // Helper to copy text cleanly
   const copyText = (text: string, label: string) => {
@@ -254,49 +387,138 @@ export const ArenaSurface: React.FC = () => {
     [ensureEngineReady, user.locale],
   );
 
+  const resetLabReviewState = useCallback(() => {
+    labReviewAbortRef.current?.abort();
+    labReviewAbortRef.current = null;
+    setLabReview(null);
+    setLabReviewRunning(false);
+    setLabReviewProgress(null);
+    setLabReviewError(null);
+  }, []);
+
   const loadPgnIntoLab = useCallback(
-    (pgn: string) => {
+    (pgn: string, existingAnalyses?: AnalyzedMoveRecord[]) => {
       const parser = new ChessRules();
       if (!parser.loadPgn(pgn)) {
         pushToast(es ? 'PGN inválido' : 'Invalid PGN', 'error');
         return;
       }
+      resetLabReviewState();
+      const startFen = extractPgnStartFen(pgn);
       const hist = parser.historyVerbose();
-      const sim = new ChessRules();
+      const sim = new ChessRules(startFen);
       const built: AnalyzedMoveRecord[] = [];
       hist.forEach((m, idx) => {
         sim.makeUciMove(m.uci);
+        const preserved =
+          existingAnalyses &&
+          existingAnalyses[idx] &&
+          existingAnalyses[idx].uci.toLowerCase() === m.uci.toLowerCase()
+            ? existingAnalyses[idx]
+            : undefined;
         built.push({
           ply: idx + 1,
           san: m.san,
           uci: m.uci,
           fenAfter: sim.fen(),
-          evalWhiteCp: 0,
-          scoreDisplay: '0.0',
+          evalWhiteCp: preserved ? preserved.evalWhiteCp : 0,
+          scoreDisplay: preserved ? preserved.scoreDisplay : '0.0',
+          classification: preserved?.classification,
+          bestMoveUci: preserved?.bestMoveUci,
         });
       });
       labRulesRef.current = parser;
+      setLabStartFen(startFen);
       setLabMoves(built);
       setLabPly(built.length);
       setLabFen(parser.fen());
       setActiveTab('analysis');
       void runLabAnalysis(parser.fen());
     },
-    [es, pushToast, runLabAnalysis],
+    [es, pushToast, resetLabReviewState, runLabAnalysis],
   );
 
-  // Handle cross-surface launch intents (e.g. from Home or Profile Game Archive)
+  const handleCancelFullReview = useCallback(() => {
+    labReviewAbortRef.current?.abort();
+    labReviewAbortRef.current = null;
+    setLabReviewRunning(false);
+    setLabReviewProgress(null);
+  }, []);
+
+  const handleRunFullReview = useCallback(async () => {
+    if (labMoves.length === 0 || labReviewRunning) return;
+    labReviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    labReviewAbortRef.current = controller;
+
+    setLabReviewRunning(true);
+    setLabReviewError(null);
+    setLabReviewProgress({
+      phase: 'pass1',
+      done: 0,
+      total: labMoves.length,
+      percent: 0,
+    });
+
+    try {
+      const pgn = buildPgnFromMoves(labStartFen, labMoves);
+      const result = await reviewPgnGame(pgn, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (!controller.signal.aborted) {
+            setLabReviewProgress(progress);
+          }
+        },
+      });
+      if (controller.signal.aborted) return;
+
+      setLabReview(result);
+      setLabMoves(
+        result.plies.map((rp) => ({
+          ply: rp.ply,
+          san: rp.san,
+          uci: rp.uci,
+          fenAfter: rp.fenAfter,
+          evalWhiteCp: rp.evalWhiteCp,
+          scoreDisplay: rp.scoreDisplay,
+          classification: rp.classification,
+          bestMoveUci: rp.bestUci ?? undefined,
+        })),
+      );
+      soundEngine.play('success');
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      setLabReviewError(t(user.locale, 'arenaReviewError'));
+    } finally {
+      if (labReviewAbortRef.current === controller) {
+        labReviewAbortRef.current = null;
+        setLabReviewRunning(false);
+      }
+    }
+  }, [labMoves, labReviewRunning, labStartFen, user.locale]);
+
+  // Handle cross-surface launch intents (e.g. from Home, Profile Game Archive, or Branch-to-Bot)
   useEffect(() => {
     if (!arenaIntent) return;
     if (arenaIntent.tab === 'rush') {
       setActiveTab('rush');
     } else if (arenaIntent.tab === 'analysis') {
       setActiveTab('analysis');
-      if (arenaIntent.pgn) {
-        loadPgnIntoLab(arenaIntent.pgn);
+      const archived = arenaIntent.reviewGameId
+        ? user.gameArchive.find((g) => g.id === arenaIntent.reviewGameId)
+        : arenaIntent.pgn
+          ? user.gameArchive.find((g) => g.pgn === arenaIntent.pgn)
+          : undefined;
+      const targetPgn = arenaIntent.pgn || archived?.pgn;
+      if (targetPgn) {
+        loadPgnIntoLab(targetPgn, archived?.moveAnalyses);
       } else if (arenaIntent.fen) {
+        resetLabReviewState();
         const r = new ChessRules(arenaIntent.fen);
         labRulesRef.current = r;
+        setLabStartFen(r.fen());
         setLabMoves([]);
         setLabPly(0);
         setLabFen(r.fen());
@@ -314,6 +536,22 @@ export const ArenaSurface: React.FC = () => {
       setPlayMode('friend');
       setInMatch(false);
       setActiveTab('play');
+    } else if (arenaIntent.startFen) {
+      const sim = new ChessRules(arenaIntent.startFen);
+      if (arenaIntent.initialMoves) {
+        for (const uci of arenaIntent.initialMoves) {
+          sim.makeUciMove(uci);
+        }
+      }
+      setActiveTab('play');
+      startMatch({
+        startFen: sim.fen(),
+        sourceLabel: arenaIntent.sourceLabel,
+        unratedPractice: arenaIntent.unratedPractice ?? true,
+        botId: arenaIntent.botId,
+        playerColor: arenaIntent.playerColor,
+        playModeOverride: 'ai',
+      });
     } else {
       setPlayMode('ai');
       setInMatch(false);
@@ -414,26 +652,34 @@ export const ArenaSurface: React.FC = () => {
     if (gameSavedRef.current) return;
     gameSavedRef.current = true;
     matchActiveRef.current = false;
+    updatePremove(null);
+
+    const activePlayMode = playModeRef.current;
+    const activePlayerColor = playerColorRef.current;
+    const activeBot = botPresetRef.current;
+    const activeBranch = branchContextRef.current;
+    const isUnrated = Boolean(activeBranch?.unratedPractice);
 
     let result: 'win' | 'loss' | 'draw' = 'draw';
     if (status.winner) {
       result =
-        playMode === 'friend'
+        activePlayMode === 'friend'
           ? status.winner === 'w'
             ? 'win'
             : 'loss'
-          : status.winner === playerColor
+          : status.winner === activePlayerColor
             ? 'win'
             : 'loss';
     }
 
+    const startTurn = new ChessRules(matchStartFen).turn();
     const playerMoveAccs = currentMoves
       .filter((m, idx) => {
-        const isWhiteMove = idx % 2 === 0;
+        const isWhiteMove = startTurn === 'w' ? idx % 2 === 0 : idx % 2 === 1;
         return (
           m.classification &&
-          (playMode === 'friend' ||
-            (playerColor === 'w' ? isWhiteMove : !isWhiteMove))
+          (activePlayMode === 'friend' ||
+            (activePlayerColor === 'w' ? isWhiteMove : !isWhiteMove))
         );
       })
       .map((m) => m.classification!.accuracy);
@@ -442,16 +688,24 @@ export const ArenaSurface: React.FC = () => {
       playerMoveAccs.length > 0 ? computeAverageAccuracy(playerMoveAccs) : 82;
 
     const eloDelta =
-      playMode === 'ai'
+      !isUnrated && activePlayMode === 'ai'
         ? calculateEloDelta(
             user.elo,
-            botPreset.elo,
+            activeBot.elo,
             result,
             user.gamesPlayed,
             user.ratingDeviation,
           )
         : 0;
-    const xpEarned = result === 'win' ? 120 : result === 'draw' ? 75 : 45;
+    const xpEarned = isUnrated
+      ? result === 'win'
+        ? 45
+        : 20
+      : result === 'win'
+        ? 120
+        : result === 'draw'
+          ? 75
+          : 45;
 
     const termination =
       forcedTermination ??
@@ -476,31 +730,40 @@ export const ArenaSurface: React.FC = () => {
                 : 'Draw');
 
     const pgn = rulesRef.current.pgn();
-    const record: GameRecord = {
-      id: `g_${Date.now()}`,
-      playedAt: Date.now(),
-      mode: playMode === 'ai' ? 'stockfish' : 'friend',
-      playerColor,
-      opponentName:
-        playMode === 'ai'
-          ? `Stockfish 19 (${es ? botPreset.labelEs : botPreset.labelEn})`
-          : es
-            ? 'Amigo (local)'
-            : 'Local friend',
-      opponentElo: playMode === 'ai' ? botPreset.elo : user.elo,
-      timeControlLabel: timeControl.label,
-      result,
-      termination,
-      accuracy,
-      eloDelta,
-      pgn,
-      finalFen: rulesRef.current.fen(),
-      movesCount: currentMoves.length,
-      moveAnalyses: currentMoves,
-    };
+    if (!isUnrated) {
+      const record: GameRecord = {
+        id: `g_${Date.now()}`,
+        playedAt: Date.now(),
+        mode: activePlayMode === 'ai' ? 'stockfish' : 'friend',
+        playerColor: activePlayerColor,
+        opponentName:
+          activePlayMode === 'ai'
+            ? `Stockfish 19 (${es ? activeBot.labelEs : activeBot.labelEn})`
+            : es
+              ? 'Amigo (local)'
+              : 'Local friend',
+        opponentElo: activePlayMode === 'ai' ? activeBot.elo : user.elo,
+        timeControlLabel: timeControl.label,
+        result,
+        termination,
+        accuracy,
+        eloDelta,
+        pgn,
+        finalFen: rulesRef.current.fen(),
+        movesCount: currentMoves.length,
+        moveAnalyses: currentMoves,
+      };
+      recordGameResult(record);
+    }
 
-    recordGameResult(record);
-    addXp(xpEarned, playMode === 'ai' ? 'Stockfish 19' : 'Pass & Play');
+    addXp(
+      xpEarned,
+      isUnrated
+        ? t(user.locale, 'branchBannerTitle')
+        : activePlayMode === 'ai'
+          ? 'Stockfish 19'
+          : 'Pass & Play',
+    );
     soundEngine.play(result === 'win' ? 'victory' : 'check');
 
     setGameOverModal({
@@ -510,6 +773,7 @@ export const ArenaSurface: React.FC = () => {
       eloDelta,
       xpEarned,
       pgn,
+      unrated: isUnrated,
     });
   };
 
@@ -524,14 +788,18 @@ export const ArenaSurface: React.FC = () => {
 
   const triggerStockfishReply = async (currentMoves: AnalyzedMoveRecord[]) => {
     if (!matchActiveRef.current) return;
+    const token = ++matchEvalTokenRef.current;
     setAiThinking(true);
     try {
       await ensureEngineReady();
-      if (!matchActiveRef.current) return;
+      if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
 
       const currentFen = rulesRef.current.fen();
-      const res = await stockfishService.getBotMove(currentFen, botPreset.elo);
-      if (!matchActiveRef.current) return;
+      const res = await stockfishService.getBotMove(
+        currentFen,
+        botPresetRef.current.elo,
+      );
+      if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
 
       let uci = res.bestMove;
       if (!uci) {
@@ -545,27 +813,33 @@ export const ArenaSurface: React.FC = () => {
 
       // Apply Fischer increment to bot clock
       if (timeControl.incrementSeconds > 0) {
-        if (playerColor === 'w') setBlackSec((s) => s + timeControl.incrementSeconds);
-        else setWhiteSec((s) => s + timeControl.incrementSeconds);
+        if (playerColorRef.current === 'w') {
+          setBlackSec((s) => s + timeControl.incrementSeconds);
+        } else {
+          setWhiteSec((s) => s + timeControl.incrementSeconds);
+        }
       }
 
       const afterFen = rulesRef.current.fen();
       // Quick background eval so we know the best response for player's upcoming move
       let nextScore: EngineScore = res.lines[0]?.score ?? evalScore;
       let nextBest: string | null = null;
+      let nextPv: string[] = [];
       try {
         const evalRes = await stockfishService.analyze({
           fen: afterFen,
           depth: 9,
           multiPV: 1,
         });
+        if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
         if (evalRes.lines[0]?.score) nextScore = evalRes.lines[0].score;
         nextBest = evalRes.bestMove;
+        nextPv = evalRes.lines[0]?.pv ?? [];
       } catch {
         // fallback to previous score
       }
 
-      prevEvalRef.current = { score: nextScore, bestMove: nextBest };
+      prevEvalRef.current = { score: nextScore, bestMove: nextBest, pv: nextPv };
       setEvalScore(nextScore);
 
       const newRec: AnalyzedMoveRecord = {
@@ -602,42 +876,86 @@ export const ArenaSurface: React.FC = () => {
     }
   };
 
-  const startMatch = () => {
+  const startMatch = (options?: StartMatchOptions) => {
     void ensureEngineReady();
     stockfishService.newGame();
-    rulesRef.current = new ChessRules();
+    const token = ++matchEvalTokenRef.current;
+    updatePremove(null);
+
+    const resolvedMode: PlaySubMode = options?.playModeOverride ?? playModeRef.current;
+    if (resolvedMode !== playModeRef.current) {
+      playModeRef.current = resolvedMode;
+      setPlayMode(resolvedMode);
+    }
+
+    const resolvedBot = options?.botId
+      ? BOT_PRESETS.find((b) => b.id === options.botId) ?? botPresetRef.current
+      : botPresetRef.current;
+    if (resolvedBot.id !== botPresetRef.current.id) {
+      botPresetRef.current = resolvedBot;
+      setBotPreset(resolvedBot);
+    }
+
+    const requestedFen = options?.startFen?.trim();
+    const initialRules = requestedFen ? new ChessRules(requestedFen) : new ChessRules();
+    const resolvedStartFen = initialRules.fen();
+
+    rulesRef.current = initialRules;
     gameSavedRef.current = false;
     matchActiveRef.current = true;
     setConfirmMatchAction(null);
+    setMatchStartFen(resolvedStartFen);
+
+    const isCustomBranch = Boolean(options?.startFen);
+    const nextBranch: BranchPracticeContext | null = isCustomBranch
+      ? {
+          startFen: resolvedStartFen,
+          sourceLabel:
+            options?.sourceLabel || t(user.locale, 'branchBannerTitle'),
+          unratedPractice: options?.unratedPractice ?? true,
+        }
+      : null;
+    branchContextRef.current = nextBranch;
+    setBranchContext(nextBranch);
 
     const chosenColor: PieceColor =
-      playMode === 'friend'
+      resolvedMode === 'friend'
         ? 'w'
-        : sidePref === 'random'
-          ? Math.random() < 0.5
-            ? 'w'
-            : 'b'
-          : sidePref;
+        : options?.playerColor
+          ? options.playerColor
+          : isCustomBranch
+            ? initialRules.turn()
+            : sidePref === 'random'
+              ? Math.random() < 0.5
+                ? 'w'
+                : 'b'
+              : sidePref;
 
+    playerColorRef.current = chosenColor;
     setPlayerColor(chosenColor);
     setOrientation(chosenColor);
-    setFen(STARTING_FEN);
+    setFen(resolvedStartFen);
     setMoves([]);
     setViewPly(0);
     setArrows([]);
     setBadge(null);
     setGameOverModal(null);
     setEvalScore({ type: 'cp', value: 15 });
-    prevEvalRef.current = { score: { type: 'cp', value: 15 }, bestMove: 'e2e4' };
+    prevEvalRef.current = {
+      score: { type: 'cp', value: 15 },
+      bestMove: resolvedStartFen === STARTING_FEN ? 'e2e4' : null,
+      pv: resolvedStartFen === STARTING_FEN ? ['e2e4'] : [],
+    };
     setWhiteSec(timeControl.baseSeconds);
     setBlackSec(timeControl.baseSeconds);
     setCoachMsg({
       title: 'Coach Nova · Stockfish 19',
-      body:
-        playMode === 'ai'
+      body: isCustomBranch
+        ? t(user.locale, 'branchUnratedNote')
+        : resolvedMode === 'ai'
           ? es
-            ? `Juegas con ${chosenColor === 'w' ? 'blancas' : 'negras'} contra Stockfish 19 (${botPreset.elo} Elo). Controla el centro.`
-            : `You play ${chosenColor === 'w' ? 'White' : 'Black'} vs. Stockfish 19 (${botPreset.elo} Elo). Control the center.`
+            ? `Juegas con ${chosenColor === 'w' ? 'blancas' : 'negras'} contra Stockfish 19 (${resolvedBot.elo} Elo). Controla el centro.`
+            : `You play ${chosenColor === 'w' ? 'White' : 'Black'} vs. Stockfish 19 (${resolvedBot.elo} Elo). Control the center.`
           : es
             ? 'Partida local contra un amigo. Mueven las blancas primero.'
             : 'Local pass and play match started. White moves first.',
@@ -646,10 +964,41 @@ export const ArenaSurface: React.FC = () => {
     setInMatch(true);
     soundEngine.play('success');
 
-    if (playMode === 'ai' && chosenColor === 'b') {
+    const startStatus = initialRules.getStatus();
+    if (startStatus.over) {
+      finalizeGame(startStatus, []);
+      return;
+    }
+
+    if (resolvedMode === 'ai' && initialRules.turn() !== chosenColor) {
       setTimeout(() => {
-        void triggerStockfishReply([]);
-      }, 350);
+        if (matchActiveRef.current && matchEvalTokenRef.current === token) {
+          void triggerStockfishReply([]);
+        }
+      }, 280);
+    } else if (isCustomBranch && coachEnabled) {
+      // Seed prevEvalRef accurately for custom starting positions
+      void (async () => {
+        try {
+          await ensureEngineReady();
+          if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
+          const res = await stockfishService.analyze({
+            fen: resolvedStartFen,
+            depth: 9,
+            multiPV: 1,
+          });
+          if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
+          const score = res.lines[0]?.score ?? { type: 'cp', value: 0 };
+          prevEvalRef.current = {
+            score,
+            bestMove: res.bestMove,
+            pv: res.lines[0]?.pv ?? [],
+          };
+          setEvalScore(score);
+        } catch {
+          // Ignore interrupted warm-up eval
+        }
+      })();
     }
   };
 
@@ -665,9 +1014,11 @@ export const ArenaSurface: React.FC = () => {
       return;
     }
 
+    const token = ++matchEvalTokenRef.current;
     const moverColor = rulesRef.current.turn();
     const beforeSnapshot = { ...prevEvalRef.current };
     const beforeRules = rulesRef.current.clone();
+    const beforeFen = beforeRules.fen();
 
     const moved = rulesRef.current.makeMove(from, to, promotion);
     if (!moved) return;
@@ -694,7 +1045,7 @@ export const ArenaSurface: React.FC = () => {
 
     const status = rulesRef.current.getStatus();
 
-    // Evaluate with Stockfish 19 for genuine move classification
+    // Evaluate with Stockfish 19 for genuine move classification & Tier 0 Coach Nova narration
     let scoreAfter: EngineScore = beforeSnapshot.score;
     let classification = undefined;
     if (coachEnabled && !status.over) {
@@ -705,16 +1056,31 @@ export const ArenaSurface: React.FC = () => {
           depth: 9,
           multiPV: 1,
         });
+        if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
         if (evalRes.lines[0]?.score) {
           scoreAfter = evalRes.lines[0].score;
         }
+
+        const evalBeforeWhiteCp = scoreToWhiteCp(beforeSnapshot.score);
+        const evalAfterWhiteCp = scoreToWhiteCp(scoreAfter);
+        const afterForMoverCp =
+          moverColor === 'w' ? evalAfterWhiteCp : -evalAfterWhiteCp;
+        const isBook =
+          matchStartFen === STARTING_FEN &&
+          moves.length < 14 &&
+          isBookPosition(afterFen);
+        const isSacrifice = isBook
+          ? false
+          : detectSacrificeMove(beforeFen, moved.uci, afterForMoverCp);
+
         classification = classifyMove({
           moverColor,
           playedUci: moved.uci,
           bestUci: beforeSnapshot.bestMove,
           scoreBeforeWhite: beforeSnapshot.score,
           scoreAfterWhite: scoreAfter,
-          isTacticalStrike: Boolean(moved.captured || rulesRef.current.inCheck()),
+          isBook,
+          isSacrifice,
         });
 
         const bestSan = beforeSnapshot.bestMove
@@ -727,7 +1093,25 @@ export const ArenaSurface: React.FC = () => {
           scoreDisplay: formatEngineScore(scoreAfter),
           locale: user.locale,
         });
-        setCoachMsg({ ...commentary, color: classification.color });
+        const facts = extractMoveFacts({
+          fenBefore: beforeFen,
+          fenAfter: afterFen,
+          playedUci: moved.uci,
+          playedSan: moved.san,
+          bestUci: beforeSnapshot.bestMove ?? undefined,
+          bestSan: bestSan ?? undefined,
+          pvUci: beforeSnapshot.pv,
+          evalBeforeCp: evalBeforeWhiteCp,
+          evalAfterCp: evalAfterWhiteCp,
+          quality: classification.quality,
+        });
+        const groundedBody = narrateMoveFacts(facts, user.locale);
+
+        setCoachMsg({
+          title: commentary.title,
+          body: groundedBody || commentary.body,
+          color: classification.color,
+        });
         setBadge({
           square: moved.to,
           symbol: classification.symbol,
@@ -737,7 +1121,11 @@ export const ArenaSurface: React.FC = () => {
           soundEngine.play('brilliant');
         }
         setEvalScore(scoreAfter);
-        prevEvalRef.current = { score: scoreAfter, bestMove: evalRes.bestMove };
+        prevEvalRef.current = {
+          score: scoreAfter,
+          bestMove: evalRes.bestMove,
+          pv: evalRes.lines[0]?.pv ?? [],
+        };
       } catch {
         // Keep playing seamlessly if evaluation is interrupted
       }
@@ -763,14 +1151,45 @@ export const ArenaSurface: React.FC = () => {
       return;
     }
 
-    if (playMode === 'friend' && autoFlipFriend) {
+    if (playModeRef.current === 'friend' && autoFlipFriend) {
       setOrientation(rulesRef.current.turn());
     }
 
-    if (playMode === 'ai' && rulesRef.current.turn() !== playerColor) {
+    if (
+      playModeRef.current === 'ai' &&
+      rulesRef.current.turn() !== playerColorRef.current
+    ) {
       void triggerStockfishReply(updatedMoves);
     }
   };
+
+  // Clear queued premove if user disables premoves; auto-fire queued premove once bot finishes moving
+  useEffect(() => {
+    if (user.premoveEnabled === false && premoveRef.current) {
+      updatePremove(null);
+      return;
+    }
+    if (
+      aiThinking ||
+      !inMatch ||
+      playMode !== 'ai' ||
+      Boolean(gameOverModal) ||
+      viewPly !== moves.length ||
+      !premoveRef.current
+    ) {
+      return;
+    }
+    if (rulesRef.current.turn() !== playerColorRef.current) {
+      return;
+    }
+
+    const queued = premoveRef.current;
+    updatePremove(null);
+    if (isPremoveExecutable(rulesRef.current.fen(), queued)) {
+      void handleMatchMove(queued.from, queued.to, queued.promotion);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiThinking, inMatch, playMode, gameOverModal, fen, viewPly, moves.length, user.premoveEnabled]);
 
   const handleCoachHint = async () => {
     if (aiThinking || gameOverModal) return;
@@ -827,6 +1246,9 @@ export const ArenaSurface: React.FC = () => {
 
   const handleUndo = () => {
     if (aiThinking || moves.length === 0 || gameOverModal) return;
+    const token = ++matchEvalTokenRef.current;
+    updatePremove(null);
+
     const pliesToUndo =
       playMode === 'ai' && rulesRef.current.turn() === playerColor && moves.length >= 2
         ? 2
@@ -835,12 +1257,52 @@ export const ArenaSurface: React.FC = () => {
       rulesRef.current.undo();
     }
     const nextMoves = moves.slice(0, moves.length - pliesToUndo);
+    const undoneFen = rulesRef.current.fen();
+
+    // Immediately reset prevEvalRef & evalScore so subsequent move classification is never stale
+    const prevRec = nextMoves[nextMoves.length - 1];
+    const resetScore: EngineScore = prevRec
+      ? { type: 'cp', value: prevRec.evalWhiteCp }
+      : { type: 'cp', value: 15 };
+    prevEvalRef.current = {
+      score: resetScore,
+      bestMove:
+        nextMoves.length === 0 && matchStartFen === STARTING_FEN ? 'e2e4' : null,
+      pv: nextMoves.length === 0 && matchStartFen === STARTING_FEN ? ['e2e4'] : [],
+    };
+    setEvalScore(resetScore);
+
     setMoves(nextMoves);
     setViewPly(nextMoves.length);
-    setFen(rulesRef.current.fen());
+    setFen(undoneFen);
     setArrows([]);
     setBadge(null);
     soundEngine.play('click');
+
+    // Refresh accurate bestMove & score in the background for the undone position
+    if (coachEnabled && !rulesRef.current.getStatus().over) {
+      void (async () => {
+        try {
+          await ensureEngineReady();
+          if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
+          const res = await stockfishService.analyze({
+            fen: undoneFen,
+            depth: 9,
+            multiPV: 1,
+          });
+          if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
+          const refreshedScore = res.lines[0]?.score ?? resetScore;
+          prevEvalRef.current = {
+            score: refreshedScore,
+            bestMove: res.bestMove,
+            pv: res.lines[0]?.pv ?? [],
+          };
+          setEvalScore(refreshedScore);
+        } catch {
+          // Fallback resetScore already applied
+        }
+      })();
+    }
   };
 
   // ==================== PUZZLE RUSH HANDLERS ====================
@@ -874,10 +1336,15 @@ export const ArenaSurface: React.FC = () => {
     }
     if (xp > 0) {
       addXp(xp, 'Puzzle Rush');
-      adjustElo(finalScore * 4);
     }
     soundEngine.play(isRecord ? 'victory' : 'click');
-    setRushSummary({ reason, score: finalScore, xp, isRecord });
+    setRushSummary({
+      reason,
+      score: finalScore,
+      xp,
+      isRecord,
+      puzzleRating: user.puzzleRating ?? user.elo,
+    });
   };
 
   const handleRushMove = (from: string, to: string, promo?: PromotionPiece) => {
@@ -885,10 +1352,25 @@ export const ArenaSurface: React.FC = () => {
     const p = rushQueue[rushScore % rushQueue.length];
     const uci = `${from}${to}${promo || ''}`;
     const expected = p.moves[rushStep];
+    if (!expected) return;
 
-    if (uci === expected || uci.slice(0, 4) === expected) {
+    const probe = new ChessRules(rushFen);
+    const playedInfo = probe.makeMove(from, to, promo);
+    const isExactExpected =
+      expected.length === 5
+        ? uci === expected
+        : uci === expected || uci.slice(0, 4) === expected;
+    const isImmediateMate = Boolean(
+      playedInfo && probe.getStatus().type === 'checkmate',
+    );
+
+    if (isExactExpected || isImmediateMate) {
       const r = new ChessRules(rushFen);
-      r.makeUciMove(expected);
+      if (isExactExpected) {
+        r.makeUciMove(expected);
+      } else {
+        r.makeMove(from, to, promo);
+      }
       setRushFen(r.fen());
       setRushLastMove({ from, to });
       setRushBadge({ square: to, symbol: '!', color: '#2f855a' });
@@ -897,7 +1379,7 @@ export const ArenaSurface: React.FC = () => {
       const nextStep = rushStep + 1;
       setRushStep(nextStep);
 
-      if (nextStep < p.moves.length) {
+      if (!isImmediateMate && nextStep < p.moves.length) {
         setRushLocked(true);
         setTimeout(() => {
           const rep = p.moves[nextStep];
@@ -910,12 +1392,14 @@ export const ArenaSurface: React.FC = () => {
         }, 320);
       } else {
         recordPuzzleResult(p.id, 0);
+        updatePuzzleRating(p.elo, 120, true);
         const nextScore = rushScore + 1;
         setRushScore(nextScore);
         setRushLocked(true);
         setTimeout(() => loadRushPuzzle(rushQueue, nextScore), 380);
       }
     } else {
+      updatePuzzleRating(p.elo, 120, false);
       const nextLives = rushLives - 1;
       setRushLives(nextLives);
       setRushBadge({ square: to, symbol: '✗', color: '#d64545' });
@@ -932,7 +1416,7 @@ export const ArenaSurface: React.FC = () => {
   // ==================== STOCKFISH LAB HANDLERS ====================
   const selectLabPly = (ply: number) => {
     setLabPly(ply);
-    const targetFen = ply === 0 ? STARTING_FEN : labMoves[ply - 1].fenAfter;
+    const targetFen = ply === 0 ? labStartFen : labMoves[ply - 1].fenAfter;
     setLabFen(targetFen);
     void runLabAnalysis(targetFen);
   };
@@ -942,6 +1426,7 @@ export const ArenaSurface: React.FC = () => {
     const moved = r.makeMove(from, to, promo);
     if (!moved) return;
     soundEngine.play(moved.captured ? 'capture' : 'move');
+    resetLabReviewState();
     const truncated = labMoves.slice(0, labPly);
     const nextRec: AnalyzedMoveRecord = {
       ply: truncated.length + 1,
@@ -968,7 +1453,9 @@ export const ArenaSurface: React.FC = () => {
         pushToast(es ? 'FEN inválido' : 'Invalid FEN', 'error');
         return;
       }
+      resetLabReviewState();
       labRulesRef.current = r;
+      setLabStartFen(r.fen());
       setLabMoves([]);
       setLabPly(0);
       setLabFen(r.fen());
@@ -980,9 +1467,33 @@ export const ArenaSurface: React.FC = () => {
     }
   };
 
-  // Derived board state for active match (supports stepping through history!)
+  const handleBranchFromLab = (ply: number) => {
+    const targetFen = ply === 0 ? labStartFen : labMoves[ply - 1]?.fenAfter ?? labFen;
+    setActiveTab('play');
+    startMatch({
+      startFen: targetFen,
+      sourceLabel: tf(user.locale, 'branchSourceMove', { ply }),
+      unratedPractice: true,
+      playerColor: new ChessRules(targetFen).turn(),
+      playModeOverride: 'ai',
+    });
+  };
+
+  const handleBranchFromMatch = (ply: number) => {
+    const targetFen = ply === 0 ? matchStartFen : moves[ply - 1]?.fenAfter ?? fen;
+    setActiveTab('play');
+    startMatch({
+      startFen: targetFen,
+      sourceLabel: tf(user.locale, 'branchSourceMatch', { ply }),
+      unratedPractice: true,
+      playerColor: new ChessRules(targetFen).turn(),
+      playModeOverride: 'ai',
+    });
+  };
+
+  // Derived board state for active match (supports custom matchStartFen & stepping through history!)
   const displayedFen =
-    viewPly === 0 ? STARTING_FEN : moves[viewPly - 1]?.fenAfter ?? fen;
+    viewPly === 0 ? matchStartFen : moves[viewPly - 1]?.fenAfter ?? fen;
   const displayedLastMove =
     viewPly > 0 && moves[viewPly - 1]
       ? {
@@ -996,9 +1507,14 @@ export const ArenaSurface: React.FC = () => {
     [displayedFen],
   );
 
+  const matchStartTurn = useMemo(
+    () => new ChessRules(matchStartFen).turn(),
+    [matchStartFen],
+  );
+
   const playerAccuracies = moves
     .filter((m, idx) => {
-      const isW = idx % 2 === 0;
+      const isW = matchStartTurn === 'w' ? idx % 2 === 0 : idx % 2 === 1;
       return (
         m.classification &&
         (playMode === 'friend' || (playerColor === 'w' ? isW : !isW))
@@ -1021,6 +1537,55 @@ export const ArenaSurface: React.FC = () => {
     () => new ChessRules(labFen).getStatus(),
     [labFen],
   );
+
+  const detectedLabOpening = useMemo(() => {
+    if (labReview?.opening) return labReview.opening;
+    if (labStartFen !== STARTING_FEN || labMoves.length === 0) return null;
+    return identifyOpeningFromMoves(
+      labMoves.map((m) => m.san),
+      labMoves.map((m) => m.fenAfter),
+    );
+  }, [labReview, labStartFen, labMoves]);
+
+  const labEvalGraphPoints = useMemo<EvalGraphPoint[]>(() => {
+    if (labReview && labReview.plies.length > 0) {
+      return labReview.plies.map((rp) => ({
+        ply: rp.ply,
+        evalWhiteCp: rp.evalWhiteCp,
+        san: rp.san,
+        scoreDisplay: rp.scoreDisplay,
+        quality: rp.classification.quality,
+        isTurningPoint: rp.isTurningPoint,
+      }));
+    }
+    return labMoves.map((m) => ({
+      ply: m.ply,
+      evalWhiteCp: m.evalWhiteCp,
+      san: m.san,
+      scoreDisplay: m.scoreDisplay,
+      quality: m.classification?.quality,
+    }));
+  }, [labReview, labMoves]);
+
+  const selectedReviewedPly =
+    labReview && labPly > 0 ? labReview.plies[labPly - 1] ?? null : null;
+
+  const labSelectedLastMove =
+    labPly > 0 && labMoves[labPly - 1]
+      ? {
+          from: labMoves[labPly - 1].uci.slice(0, 2),
+          to: labMoves[labPly - 1].uci.slice(2, 4),
+        }
+      : null;
+
+  const labSelectedBadge: SquareBadge | null =
+    labPly > 0 && labMoves[labPly - 1]?.classification
+      ? {
+          square: labMoves[labPly - 1].uci.slice(2, 4),
+          symbol: labMoves[labPly - 1].classification!.symbol,
+          color: labMoves[labPly - 1].classification!.color,
+        }
+      : null;
 
   const arenaTabs: Array<{
     id: ArenaTab;
@@ -1298,17 +1863,31 @@ export const ArenaSurface: React.FC = () => {
                       </div>
                     </div>
 
-                    <label className="eq-switch" style={{ paddingTop: 12 }}>
-                      <input
-                        type="checkbox"
-                        checked={coachEnabled}
-                        onChange={(e) => setCoachEnabled(e.target.checked)}
-                      />
-                      <span className="eq-switch-track" aria-hidden="true" />
-                      <span>
-                        {es ? 'Evaluación del entrenador en vivo' : 'Live Stockfish coach'}
-                      </span>
-                    </label>
+                    <div className="eq-stack-sm" style={{ gap: 8, paddingTop: 12 }}>
+                      <label className="eq-switch">
+                        <input
+                          type="checkbox"
+                          checked={coachEnabled}
+                          onChange={(e) => setCoachEnabled(e.target.checked)}
+                        />
+                        <span className="eq-switch-track" aria-hidden="true" />
+                        <span>
+                          {es ? 'Evaluación del entrenador en vivo' : 'Live Stockfish coach'}
+                        </span>
+                      </label>
+                      <label
+                        className="eq-switch"
+                        title={t(user.locale, 'premoveTooltip')}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={user.premoveEnabled !== false}
+                          onChange={(e) => setPremoveEnabled(e.target.checked)}
+                        />
+                        <span className="eq-switch-track" aria-hidden="true" />
+                        <span>{t(user.locale, 'premoveLabel')}</span>
+                      </label>
+                    </div>
                   </div>
                 ) : (
                   <label className="eq-switch">
@@ -1343,7 +1922,7 @@ export const ArenaSurface: React.FC = () => {
                     id="arena-start-match-btn"
                     type="button"
                     className="eq-btn eq-btn--hero-outline"
-                    onClick={startMatch}
+                    onClick={() => startMatch()}
                   >
                     <span>{t(user.locale, 'playTheGame')}</span>
                     <ArrowRight size={19} aria-hidden="true" />
@@ -1415,232 +1994,342 @@ export const ArenaSurface: React.FC = () => {
 
         {/* ==================== ACTIVE LIVE MATCH STAGE ==================== */}
         {activeTab === 'play' && inMatch && (
-          <div className="eq-grid-12">
-            {/* Board + Player Bars + Golden Clock Pills */}
-            <div className="eq-col-7">
-              <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
-                {/* Mobile Eval Bar */}
-                {coachEnabled && (
-                  <div className="eq-board-stage-eval-mobile">
-                    <EvalBar score={evalScore} orientation={orientation} variant="horizontal" />
+          <div className="eq-stack">
+            {branchContext && (
+              <div className="eq-branch-banner" role="region" aria-label={t(user.locale, 'branchBannerTitle')}>
+                <div className="eq-row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                  <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <span className="eq-badge eq-badge--forest">
+                      <GitBranch size={13} aria-hidden="true" />
+                      {t(user.locale, 'branchBannerTitle')}
+                    </span>
+                    <strong style={{ fontSize: '0.88rem' }}>{branchContext.sourceLabel}</strong>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      {t(user.locale, 'branchUnratedNote')}
+                    </span>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--ghost eq-btn--sm"
+                    onClick={() => {
+                      matchActiveRef.current = false;
+                      updatePremove(null);
+                      setBranchContext(null);
+                      setInMatch(false);
+                    }}
+                  >
+                    {t(user.locale, 'branchExitPractice')}
+                  </button>
+                </div>
 
-                {/* Top Player Bar */}
-                <PlayerStrip
-                  name={
-                    topColor === playerColor
-                      ? user.name
-                      : playMode === 'ai'
-                        ? 'Stockfish 19'
+                <div className="eq-branch-banner-actions">
+                  <span className="eq-display-kicker">{t(user.locale, 'branchChooseSide')}:</span>
+                  {(['w', 'b'] as const).map((side) => (
+                    <button
+                      key={side}
+                      type="button"
+                      aria-pressed={playerColor === side}
+                      className={`eq-pill ${playerColor === side ? 'eq-pill--active' : ''}`}
+                      onClick={() =>
+                        startMatch({
+                          startFen: branchContext.startFen,
+                          sourceLabel: branchContext.sourceLabel,
+                          unratedPractice: branchContext.unratedPractice,
+                          playerColor: side,
+                          playModeOverride: 'ai',
+                        })
+                      }
+                    >
+                      {side === 'w' ? t(user.locale, 'white') : t(user.locale, 'black')}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--coral eq-btn--sm"
+                    onClick={() =>
+                      startMatch({
+                        startFen: branchContext.startFen,
+                        sourceLabel: branchContext.sourceLabel,
+                        unratedPractice: branchContext.unratedPractice,
+                        playerColor,
+                        playModeOverride: 'ai',
+                      })
+                    }
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    {t(user.locale, 'branchRetryFromPoint')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="eq-grid-12">
+              {/* Board + Player Bars + Golden Clock Pills */}
+              <div className="eq-col-7">
+                <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                  {/* Mobile Eval Bar */}
+                  {coachEnabled && (
+                    <div className="eq-board-stage-eval-mobile">
+                      <EvalBar score={evalScore} orientation={orientation} variant="horizontal" />
+                    </div>
+                  )}
+
+                  {/* Top Player Bar */}
+                  <PlayerStrip
+                    name={
+                      topColor === playerColor
+                        ? user.name
+                        : playMode === 'ai'
+                          ? 'Stockfish 19'
+                          : topColor === 'w'
+                            ? t(user.locale, 'white')
+                            : t(user.locale, 'black')
+                    }
+                    avatarText={topColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                    avatarColor={topColor}
+                    rating={
+                      topColor === playerColor
+                        ? `Elo ${user.elo}`
+                        : playMode === 'ai'
+                          ? botPreset.elo
+                          : null
+                    }
+                    subtitle={
+                      aiThinking && liveTurn === topColor
+                        ? es
+                          ? 'Pensando…'
+                          : 'Thinking…'
                         : topColor === 'w'
                           ? t(user.locale, 'white')
                           : t(user.locale, 'black')
-                  }
-                  avatarText={topColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
-                  avatarColor={topColor}
-                  rating={
-                    topColor === playerColor
-                      ? `Elo ${user.elo}`
-                      : playMode === 'ai'
-                        ? botPreset.elo
+                    }
+                    captured={topColor === 'w' ? material.whiteCaptured : material.blackCaptured}
+                    advantage={
+                      topColor === 'w'
+                        ? material.whiteAdvantage
+                        : -material.whiteAdvantage
+                    }
+                    clockSeconds={
+                      timeControl.baseSeconds > 0
+                        ? topColor === 'w'
+                          ? whiteSec
+                          : blackSec
                         : null
-                  }
-                  subtitle={
-                    aiThinking && liveTurn === topColor
-                      ? es
-                        ? 'Pensando…'
-                        : 'Thinking…'
-                      : topColor === 'w'
-                        ? t(user.locale, 'white')
-                        : t(user.locale, 'black')
-                  }
-                  captured={topColor === 'w' ? material.whiteCaptured : material.blackCaptured}
-                  advantage={
-                    topColor === 'w'
-                      ? material.whiteAdvantage
-                      : -material.whiteAdvantage
-                  }
-                  clockSeconds={
-                    timeControl.baseSeconds > 0
-                      ? topColor === 'w'
-                        ? whiteSec
-                        : blackSec
-                      : null
-                  }
-                  isTurn={liveTurn === topColor && !gameOverModal}
-                />
+                    }
+                    isTurn={liveTurn === topColor && !gameOverModal}
+                  />
 
-                {/* Eval + Board Row */}
-                <div className="eq-board-stage">
-                  {coachEnabled && (
-                    <div className="eq-board-stage-eval-desktop">
-                      <EvalBar score={evalScore} orientation={orientation} variant="vertical" />
+                  {/* Eval + Board Row */}
+                  <div className="eq-board-stage">
+                    {coachEnabled && (
+                      <div className="eq-board-stage-eval-desktop">
+                        <EvalBar score={evalScore} orientation={orientation} variant="vertical" />
+                      </div>
+                    )}
+                    <div style={{ flex: 1 }}>
+                      <ChessBoard
+                        fen={displayedFen}
+                        orientation={orientation}
+                        allowedColor={playMode === 'ai' ? playerColor : 'both'}
+                        interactive={!aiThinking && !gameOverModal && viewPly === moves.length}
+                        premoveEnabled={
+                          playMode === 'ai' &&
+                          user.premoveEnabled !== false &&
+                          !gameOverModal &&
+                          viewPly === moves.length
+                        }
+                        premoveColor={playMode === 'ai' ? playerColor : undefined}
+                        premove={premove}
+                        onPremoveChange={updatePremove}
+                        boardTheme={user.boardTheme}
+                        showCoordinates={user.showCoordinates}
+                        lastMove={displayedLastMove}
+                        arrows={arrows}
+                        badge={viewPly === moves.length ? badge : null}
+                        locale={user.locale}
+                        onMove={(from, to, promo) => void handleMatchMove(from, to, promo)}
+                      />
                     </div>
-                  )}
-                  <div style={{ flex: 1 }}>
-                    <ChessBoard
-                      fen={displayedFen}
-                      orientation={orientation}
-                      allowedColor={playMode === 'ai' ? playerColor : 'both'}
-                      interactive={!aiThinking && !gameOverModal && viewPly === moves.length}
-                      boardTheme={user.boardTheme}
-                      showCoordinates={user.showCoordinates}
-                      lastMove={displayedLastMove}
-                      arrows={arrows}
-                      badge={viewPly === moves.length ? badge : null}
-                      locale={user.locale}
-                      onMove={(from, to, promo) => void handleMatchMove(from, to, promo)}
-                    />
                   </div>
-                </div>
 
-                {/* Bottom Player Bar */}
-                <PlayerStrip
-                  name={
-                    bottomColor === playerColor
-                      ? user.name
-                      : playMode === 'ai'
-                        ? 'Stockfish 19'
+                  {/* Bottom Player Bar */}
+                  <PlayerStrip
+                    name={
+                      bottomColor === playerColor
+                        ? user.name
+                        : playMode === 'ai'
+                          ? 'Stockfish 19'
+                          : bottomColor === 'w'
+                            ? t(user.locale, 'white')
+                            : t(user.locale, 'black')
+                    }
+                    avatarText={bottomColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                    avatarColor={bottomColor}
+                    rating={
+                      bottomColor === playerColor
+                        ? `Elo ${user.elo}`
+                        : playMode === 'ai'
+                          ? botPreset.elo
+                          : null
+                    }
+                    subtitle={
+                      aiThinking && liveTurn === bottomColor
+                        ? es
+                          ? 'Pensando…'
+                          : 'Thinking…'
                         : bottomColor === 'w'
                           ? t(user.locale, 'white')
                           : t(user.locale, 'black')
-                  }
-                  avatarText={bottomColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
-                  avatarColor={bottomColor}
-                  rating={
-                    bottomColor === playerColor
-                      ? `Elo ${user.elo}`
-                      : playMode === 'ai'
-                        ? botPreset.elo
+                    }
+                    captured={
+                      bottomColor === 'w' ? material.whiteCaptured : material.blackCaptured
+                    }
+                    advantage={
+                      bottomColor === 'w'
+                        ? material.whiteAdvantage
+                        : -material.whiteAdvantage
+                    }
+                    clockSeconds={
+                      timeControl.baseSeconds > 0
+                        ? bottomColor === 'w'
+                          ? whiteSec
+                          : blackSec
                         : null
-                  }
-                  subtitle={
-                    aiThinking && liveTurn === bottomColor
-                      ? es
-                        ? 'Pensando…'
-                        : 'Thinking…'
-                      : bottomColor === 'w'
-                        ? t(user.locale, 'white')
-                        : t(user.locale, 'black')
-                  }
-                  captured={
-                    bottomColor === 'w' ? material.whiteCaptured : material.blackCaptured
-                  }
-                  advantage={
-                    bottomColor === 'w'
-                      ? material.whiteAdvantage
-                      : -material.whiteAdvantage
-                  }
-                  clockSeconds={
-                    timeControl.baseSeconds > 0
-                      ? bottomColor === 'w'
-                        ? whiteSec
-                        : blackSec
-                      : null
-                  }
-                  isTurn={liveTurn === bottomColor && !gameOverModal}
+                    }
+                    isTurn={liveTurn === bottomColor && !gameOverModal}
+                  />
+                </div>
+              </div>
+
+              {/* Right Sidebar: Coach Nova + Action Controls + SAN History */}
+              <div className="eq-col-5 eq-stack">
+                <div className="eq-card eq-stack">
+                  <div className="eq-row-between">
+                    <div>
+                      <div className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                        Coach Nova · Stockfish 19
+                      </div>
+                      <h2 style={{ fontWeight: 700, fontSize: '1.02rem', marginTop: 2 }}>
+                        {coachMsg.title}
+                      </h2>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
+                      <div
+                        className="eq-mono"
+                        style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                      >
+                        {playerAccuracies.length > 0 ? `${liveAccuracy}%` : '--%'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="eq-card eq-card--subtle"
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                      padding: 14,
+                      fontSize: '0.88rem',
+                      borderLeft: coachMsg.color ? `4px solid ${coachMsg.color}` : undefined,
+                    }}
+                  >
+                    {coachMsg.body}
+                  </div>
+
+                  {playMode === 'ai' && (
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        aria-pressed={user.premoveEnabled !== false}
+                        title={t(user.locale, 'premoveTooltip')}
+                        className={`eq-pill ${user.premoveEnabled !== false ? 'eq-pill--active' : ''}`}
+                        onClick={() => setPremoveEnabled(!(user.premoveEnabled !== false))}
+                      >
+                        <Zap size={13} aria-hidden="true" />
+                        {user.premoveEnabled !== false
+                          ? t(user.locale, 'premoveEnabled')
+                          : t(user.locale, 'premoveDisabled')}
+                      </button>
+
+                      {premove && (
+                        <button
+                          type="button"
+                          className="eq-badge eq-badge--coral"
+                          style={{ cursor: 'pointer', border: 0 }}
+                          onClick={() => updatePremove(null)}
+                        >
+                          {t(user.locale, 'premoveQueuedStatus')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                    <button
+                      type="button"
+                      id="arena-hint-btn"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      disabled={aiThinking || Boolean(gameOverModal)}
+                      onClick={() => void handleCoachHint()}
+                    >
+                      <Lightbulb size={15} aria-hidden="true" /> {t(user.locale, 'bestMove')}
+                    </button>
+                    <button
+                      type="button"
+                      id="arena-undo-btn"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      disabled={aiThinking || moves.length === 0 || Boolean(gameOverModal)}
+                      onClick={handleUndo}
+                    >
+                      <Undo2 size={15} aria-hidden="true" /> {t(user.locale, 'undo')}
+                    </button>
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+                    >
+                      <RefreshCw size={15} aria-hidden="true" /> {t(user.locale, 'flipBoard')}
+                    </button>
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--danger eq-btn--sm"
+                      disabled={Boolean(gameOverModal)}
+                      onClick={() => setConfirmMatchAction('resign')}
+                    >
+                      <Flag size={15} aria-hidden="true" /> {t(user.locale, 'resign')}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
+                    onClick={() => {
+                      if (!gameOverModal && moves.length > 0) {
+                        setConfirmMatchAction('new_game');
+                      } else {
+                        matchActiveRef.current = false;
+                        updatePremove(null);
+                        setBranchContext(null);
+                        setInMatch(false);
+                      }
+                    }}
+                  >
+                    <Sliders size={14} aria-hidden="true" />{' '}
+                    {es ? 'Ajustes de partida / Nueva partida' : 'Match setup / New game'}
+                  </button>
+                </div>
+
+                <MoveHistoryPanel
+                  moves={moves}
+                  activePly={viewPly}
+                  locale={user.locale}
+                  onSelectPly={setViewPly}
+                  onCopyPgn={() => copyText(rulesRef.current.pgn(), 'PGN')}
+                  onCopyFen={() => copyText(displayedFen, 'FEN')}
+                  onBranchFromPly={handleBranchFromMatch}
                 />
               </div>
-            </div>
-
-            {/* Right Sidebar: Coach Nova + Action Controls + SAN History */}
-            <div className="eq-col-5 eq-stack">
-              <div className="eq-card eq-stack">
-                <div className="eq-row-between">
-                  <div>
-                    <div className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
-                      Coach Nova · Stockfish 19
-                    </div>
-                    <h2 style={{ fontWeight: 700, fontSize: '1.02rem', marginTop: 2 }}>
-                      {coachMsg.title}
-                    </h2>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
-                    <div
-                      className="eq-mono"
-                      style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-accent)' }}
-                    >
-                      {playerAccuracies.length > 0 ? `${liveAccuracy}%` : '--%'}
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  className="eq-card eq-card--subtle"
-                  role="status"
-                  aria-live="polite"
-                  style={{
-                    padding: 14,
-                    fontSize: '0.88rem',
-                    borderLeft: coachMsg.color ? `4px solid ${coachMsg.color}` : undefined,
-                  }}
-                >
-                  {coachMsg.body}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
-                  <button
-                    type="button"
-                    id="arena-hint-btn"
-                    className="eq-btn eq-btn--outline eq-btn--sm"
-                    disabled={aiThinking || Boolean(gameOverModal)}
-                    onClick={() => void handleCoachHint()}
-                  >
-                    <Lightbulb size={15} aria-hidden="true" /> {t(user.locale, 'bestMove')}
-                  </button>
-                  <button
-                    type="button"
-                    id="arena-undo-btn"
-                    className="eq-btn eq-btn--outline eq-btn--sm"
-                    disabled={aiThinking || moves.length === 0 || Boolean(gameOverModal)}
-                    onClick={handleUndo}
-                  >
-                    <Undo2 size={15} aria-hidden="true" /> {t(user.locale, 'undo')}
-                  </button>
-                  <button
-                    type="button"
-                    className="eq-btn eq-btn--outline eq-btn--sm"
-                    onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-                  >
-                    <RefreshCw size={15} aria-hidden="true" /> {t(user.locale, 'flipBoard')}
-                  </button>
-                  <button
-                    type="button"
-                    className="eq-btn eq-btn--danger eq-btn--sm"
-                    disabled={Boolean(gameOverModal)}
-                    onClick={() => setConfirmMatchAction('resign')}
-                  >
-                    <Flag size={15} aria-hidden="true" /> {t(user.locale, 'resign')}
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
-                  onClick={() => {
-                    if (!gameOverModal && moves.length > 0) {
-                      setConfirmMatchAction('new_game');
-                    } else {
-                      matchActiveRef.current = false;
-                      setInMatch(false);
-                    }
-                  }}
-                >
-                  <Sliders size={14} aria-hidden="true" />{' '}
-                  {es ? 'Ajustes de partida / Nueva partida' : 'Match setup / New game'}
-                </button>
-              </div>
-
-              <MoveHistoryPanel
-                moves={moves}
-                activePly={viewPly}
-                locale={user.locale}
-                onSelectPly={setViewPly}
-                onCopyPgn={() => copyText(rulesRef.current.pgn(), 'PGN')}
-                onCopyFen={() => copyText(displayedFen, 'FEN')}
-              />
             </div>
           </div>
         )}
@@ -1816,9 +2505,14 @@ export const ArenaSurface: React.FC = () => {
                           ? 'Juegan negras'
                           : 'Black to move'}
                     </span>
-                    <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                      Elo {curP.elo}
-                    </span>
+                    <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="eq-badge eq-badge--forest eq-mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {t(user.locale, 'puzzleRatingLabel')}: {user.puzzleRating ?? user.elo}
+                      </span>
+                      <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        Elo {curP.elo}
+                      </span>
+                    </div>
                   </div>
                   <h2 style={{ fontWeight: 700, fontSize: '0.96rem' }}>
                     {es ? 'Encuentra la combinación ganadora' : 'Spot the winning tactic'}
@@ -1842,6 +2536,21 @@ export const ArenaSurface: React.FC = () => {
           <div className="eq-grid-12">
             <div className="eq-col-7">
               <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                {detectedLabOpening && (
+                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <span className="eq-badge eq-badge--forest">
+                      <BookOpen size={13} aria-hidden="true" />
+                      <span>
+                        {t(user.locale, 'arenaReviewOpeningLabel')}:{' '}
+                        <strong className="eq-mono">{detectedLabOpening.eco}</strong>{' '}
+                        {user.locale === 'es'
+                          ? detectedLabOpening.nameEs
+                          : detectedLabOpening.name}
+                      </span>
+                    </span>
+                  </div>
+                )}
+
                 <div className="eq-board-stage-eval-mobile">
                   <EvalBar
                     score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
@@ -1865,16 +2574,217 @@ export const ArenaSurface: React.FC = () => {
                       interactive
                       boardTheme={user.boardTheme}
                       showCoordinates={user.showCoordinates}
+                      lastMove={labSelectedLastMove}
                       arrows={labBestArrow}
+                      badge={labSelectedBadge}
                       locale={user.locale}
                       onMove={handleLabMove}
                     />
                   </div>
                 </div>
+
+                {labEvalGraphPoints.length > 0 && (
+                  <EvalGraph
+                    points={labEvalGraphPoints}
+                    activePly={labPly}
+                    locale={user.locale}
+                    onSelectPly={selectLabPly}
+                  />
+                )}
               </div>
             </div>
 
             <div className="eq-col-5 eq-stack">
+              {/* Full-Game CAPS Review Panel */}
+              <div className="eq-caps-summary">
+                <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <span className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                      {t(user.locale, 'arenaReviewTitle')}
+                    </span>
+                  </div>
+                  {labReviewRunning ? (
+                    <button
+                      type="button"
+                      className="eq-btn eq-btn--outline eq-btn--sm"
+                      onClick={handleCancelFullReview}
+                    >
+                      <X size={14} aria-hidden="true" />
+                      {t(user.locale, 'arenaReviewCancel')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      id="arena-run-review-btn"
+                      className="eq-btn eq-btn--primary eq-btn--sm"
+                      disabled={labMoves.length === 0}
+                      onClick={() => void handleRunFullReview()}
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      {t(user.locale, 'arenaAnalysisRunReview')}
+                    </button>
+                  )}
+                </div>
+
+                {labReviewRunning && labReviewProgress && (
+                  <div className="eq-stack-sm" style={{ gap: 6 }} aria-live="polite">
+                    <div className="eq-row-between" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      <span>
+                        {tf(
+                          user.locale,
+                          labReviewProgress.phase === 'pass1'
+                            ? 'arenaReviewProgressPass1'
+                            : 'arenaReviewProgressPass2',
+                          {
+                            done: labReviewProgress.done,
+                            total: Math.max(1, labReviewProgress.total),
+                          },
+                        )}
+                      </span>
+                      <span className="eq-mono" style={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                        {labReviewProgress.percent}%
+                      </span>
+                    </div>
+                    <div className="eq-progress-track">
+                      <div
+                        className="eq-progress-fill"
+                        style={{ width: `${labReviewProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {labReviewError && (
+                  <div
+                    role="alert"
+                    className="eq-card eq-card--subtle"
+                    style={{
+                      padding: 10,
+                      fontSize: '0.82rem',
+                      background: 'var(--bg-danger-subtle)',
+                      color: 'var(--text-danger)',
+                    }}
+                  >
+                    {labReviewError}
+                  </div>
+                )}
+
+                {labReview ? (
+                  <div className="eq-stack-sm" style={{ gap: 10 }}>
+                    <div className="eq-caps-sides">
+                      <div className="eq-caps-side-card">
+                        <span className="eq-display-kicker">
+                          {t(user.locale, 'arenaReviewWhiteAccuracy')}
+                        </span>
+                        <span className="eq-caps-side-score">
+                          {labReview.caps.whiteAccuracy}%
+                        </span>
+                      </div>
+                      <div className="eq-caps-side-card">
+                        <span className="eq-display-kicker">
+                          {t(user.locale, 'arenaReviewBlackAccuracy')}
+                        </span>
+                        <span className="eq-caps-side-score">
+                          {labReview.caps.blackAccuracy}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="eq-caps-quality-pills">
+                      {CAPS_QUALITY_ORDER.filter(
+                        (item) => labReview.caps.counts[item.quality] > 0,
+                      ).map((item) => (
+                        <span
+                          key={item.quality}
+                          className="eq-caps-quality-pill"
+                          style={{ background: item.bg, color: item.color }}
+                        >
+                          <span>{t(user.locale, item.labelKey)}</span>
+                          <span className="eq-mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            {labReview.caps.counts[item.quality]}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+
+                    {labReview.turningPoints.length > 0 ? (
+                      <div className="eq-stack-sm" style={{ gap: 6 }}>
+                        <span className="eq-display-kicker">
+                          {t(user.locale, 'arenaReviewTurningPoints')}
+                        </span>
+                        <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          {labReview.turningPoints.slice(0, 6).map((tp) => {
+                            const tpPly = labReview.plies[tp - 1];
+                            if (!tpPly) return null;
+                            const moveNum = Math.ceil(tp / 2);
+                            const sep = tp % 2 === 1 ? '.' : '…';
+                            return (
+                              <button
+                                key={`tp-${tp}`}
+                                type="button"
+                                className="eq-caps-tp-btn"
+                                onClick={() => selectLabPly(tp)}
+                              >
+                                {moveNum}
+                                {sep}
+                                {tpPly.san}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        {t(user.locale, 'arenaReviewNoTurningPoints')}
+                      </span>
+                    )}
+
+                    {/* Selected ply Tier 0 Coach Nova prose */}
+                    {selectedReviewedPly && (
+                      <div
+                        className="eq-card eq-card--subtle"
+                        style={{ padding: 12, fontSize: '0.84rem', lineHeight: 1.5 }}
+                        aria-live="polite"
+                      >
+                        <div className="eq-row-between" style={{ marginBottom: 4, gap: 6, flexWrap: 'wrap' }}>
+                          <span className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                            {tf(user.locale, 'arenaReviewPlyCoach', {
+                              ply: selectedReviewedPly.ply,
+                            })}
+                          </span>
+                          <span className="eq-mono" style={{ fontSize: '0.76rem', fontWeight: 700 }}>
+                            {selectedReviewedPly.san} · {selectedReviewedPly.scoreDisplay}
+                          </span>
+                        </div>
+                        <p style={{ margin: 0, color: 'var(--text-primary)' }}>
+                          {user.locale === 'es'
+                            ? selectedReviewedPly.explanationEs
+                            : selectedReviewedPly.explanationEn}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Overall Game Summary */}
+                    <div
+                      className="eq-card eq-card--subtle"
+                      style={{ padding: 12, fontSize: '0.82rem', lineHeight: 1.5, color: 'var(--text-secondary)' }}
+                    >
+                      <div className="eq-display-kicker" style={{ marginBottom: 4 }}>
+                        {t(user.locale, 'arenaReviewSummaryTitle')}
+                      </div>
+                      {user.locale === 'es' ? labReview.summaryEs : labReview.summaryEn}
+                    </div>
+                  </div>
+                ) : !labReviewRunning ? (
+                  <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {t(user.locale, 'arenaReviewNoReviewYet')}.
+                    </strong>{' '}
+                    {t(user.locale, 'arenaReviewNoReviewHint')}
+                  </div>
+                ) : null}
+              </div>
+
               <div className="eq-card eq-stack">
                 <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
                   <div>
@@ -1994,9 +2904,19 @@ export const ArenaSurface: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    className="eq-btn eq-btn--coral eq-btn--sm"
+                    onClick={() => handleBranchFromLab(labPly)}
+                  >
+                    <Swords size={14} aria-hidden="true" />{' '}
+                    {t(user.locale, 'branchPracticeFromHere')}
+                  </button>
+                  <button
+                    type="button"
                     className="eq-btn eq-btn--ghost eq-btn--sm"
                     onClick={() => {
+                      resetLabReviewState();
                       labRulesRef.current = new ChessRules();
+                      setLabStartFen(STARTING_FEN);
                       setLabMoves([]);
                       setLabPly(0);
                       setLabFen(STARTING_FEN);
@@ -2013,7 +2933,13 @@ export const ArenaSurface: React.FC = () => {
                 activePly={labPly}
                 locale={user.locale}
                 onSelectPly={selectLabPly}
+                onCopyPgn={
+                  labMoves.length > 0
+                    ? () => copyText(buildPgnFromMoves(labStartFen, labMoves), 'PGN')
+                    : undefined
+                }
                 onCopyFen={() => copyText(labFen, 'FEN')}
+                onBranchFromPly={handleBranchFromLab}
               />
             </div>
           </div>
@@ -2068,6 +2994,8 @@ export const ArenaSurface: React.FC = () => {
                   );
                 } else if (action === 'new_game') {
                   matchActiveRef.current = false;
+                  updatePremove(null);
+                  setBranchContext(null);
                   setInMatch(false);
                 }
               }}
@@ -2105,8 +3033,15 @@ export const ArenaSurface: React.FC = () => {
       >
         {gameOverModal && (
           <div className="eq-stack" style={{ textAlign: 'center' }}>
-            <div className="eq-badge eq-badge--forest" style={{ alignSelf: 'center' }}>
-              {gameOverModal.termination}
+            <div className="eq-row" style={{ justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="eq-badge eq-badge--forest">
+                {gameOverModal.termination}
+              </span>
+              {gameOverModal.unrated && (
+                <span className="eq-badge eq-badge--coral">
+                  {t(user.locale, 'branchBannerTitle')}
+                </span>
+              )}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
@@ -2122,15 +3057,18 @@ export const ArenaSurface: React.FC = () => {
                   style={{
                     fontSize: '1.35rem',
                     fontWeight: 700,
-                    color:
-                      gameOverModal.eloDelta >= 0
+                    color: gameOverModal.unrated
+                      ? 'var(--text-muted)'
+                      : gameOverModal.eloDelta >= 0
                         ? 'var(--text-accent)'
                         : 'var(--text-danger)',
                   }}
                 >
-                  {gameOverModal.eloDelta >= 0
-                    ? `+${gameOverModal.eloDelta}`
-                    : gameOverModal.eloDelta}
+                  {gameOverModal.unrated
+                    ? '0'
+                    : gameOverModal.eloDelta >= 0
+                      ? `+${gameOverModal.eloDelta}`
+                      : gameOverModal.eloDelta}
                 </div>
               </div>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
@@ -2150,8 +3088,9 @@ export const ArenaSurface: React.FC = () => {
                 className="eq-btn eq-btn--primary eq-btn--full"
                 onClick={() => {
                   const pgn = gameOverModal.pgn;
+                  const savedMoves = moves;
                   setGameOverModal(null);
-                  loadPgnIntoLab(pgn);
+                  loadPgnIntoLab(pgn, savedMoves);
                 }}
               >
                 <Microscope size={16} aria-hidden="true" />
@@ -2162,10 +3101,24 @@ export const ArenaSurface: React.FC = () => {
                 className="eq-btn eq-btn--outline eq-btn--full"
                 onClick={() => {
                   setGameOverModal(null);
-                  startMatch();
+                  if (branchContext) {
+                    startMatch({
+                      startFen: branchContext.startFen,
+                      sourceLabel: branchContext.sourceLabel,
+                      unratedPractice: branchContext.unratedPractice,
+                      playerColor,
+                      playModeOverride: 'ai',
+                    });
+                  } else {
+                    startMatch();
+                  }
                 }}
               >
-                {es ? 'Jugar revancha' : 'Rematch'}
+                {branchContext
+                  ? t(user.locale, 'branchRetryFromPoint')
+                  : es
+                    ? 'Jugar revancha'
+                    : 'Rematch'}
               </button>
             </div>
           </div>
@@ -2186,18 +3139,27 @@ export const ArenaSurface: React.FC = () => {
                 {es ? 'Nuevo récord personal' : 'New personal record'}
               </span>
             )}
-            <div className="eq-grid-2" style={{ gap: 10 }}>
-              <div className="eq-card eq-card--subtle">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+              <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
                 <div className="eq-display-kicker">{es ? 'Resueltos' : 'Solved'}</div>
-                <div className="eq-mono" style={{ fontSize: '1.8rem', fontWeight: 700 }}>
+                <div className="eq-mono" style={{ fontSize: '1.5rem', fontWeight: 700 }}>
                   {rushSummary.score}
                 </div>
               </div>
-              <div className="eq-card eq-card--subtle">
+              <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
+                <div className="eq-display-kicker">{t(user.locale, 'puzzleRatingLabel')}</div>
+                <div
+                  className="eq-mono"
+                  style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                >
+                  {rushSummary.puzzleRating}
+                </div>
+              </div>
+              <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
                 <div className="eq-display-kicker">XP</div>
                 <div
                   className="eq-mono"
-                  style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-accent)' }}
+                  style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-gold)' }}
                 >
                   +{rushSummary.xp}
                 </div>

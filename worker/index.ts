@@ -65,7 +65,7 @@ function buildAppCsp(request: Request, env: Env): string {
   addWsOrigin(env.APP_ORIGIN);
   const wsClause = wsOrigins.size > 0 ? Array.from(wsOrigins).join(' ') : 'wss:';
 
-  return `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ${wsClause} https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; worker-src 'self' blob:; manifest-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'`;
+  return `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ${wsClause} https://accounts.google.com/gsi/ https://lichess.org https://explorer.lichess.ovh https://tablebase.lichess.ovh; frame-src https://accounts.google.com/gsi/; worker-src 'self' blob:; manifest-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'`;
 }
 
 function withSecurityHeaders(
