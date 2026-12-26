@@ -52,7 +52,7 @@
   ],
   "triggers": {
     // Weekly Sunday 03:00 UTC auto-prune of inactive cloud accounts (>18 months)
-    "crons": ["0 3 * * 0"]
+    "crons": ["0 3 * * SUN"]
   },
   "vars": {
     "APP_ORIGIN": "https://eloquest.hasielhassan.com",
