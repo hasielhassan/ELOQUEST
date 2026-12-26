@@ -37,7 +37,7 @@ export function getPrivacyPolicy(
         {
           heading: '1. Modo local por defecto (sin cuenta)',
           paragraphs: [
-            'ELOQUEST funciona en tu navegador por defecto. Tu historial de partidas, tarjetas de repetición espaciada (SM-2), estadísticas, preferencias y copias de seguridad JSON se guardan en el almacenamiento local de tu dispositivo (localStorage) y en la caché sin conexión de la aplicación web progresiva (PWA).',
+            'ELOQUEST funciona en tu navegador por defecto. Tu historial de partidas, tarjetas de repetición espaciada (SM-2), paquetes de tácticas, caché de estudio, estadísticas, preferencias y copias de seguridad JSON se guardan en el almacenamiento local de tu dispositivo (localStorage e IndexedDB) y en la caché sin conexión de la aplicación web progresiva (PWA).',
             'No utilizamos cookies de publicidad, píxeles de seguimiento ni analítica de terceros. Las tipografías se sirven desde la propia aplicación sin solicitudes externas.',
           ],
         },
@@ -61,13 +61,20 @@ export function getPrivacyPolicy(
           ],
         },
         {
-          heading: '4. Proveedores de infraestructura',
+          heading: '4. API públicas opcionales de Lichess (solo bajo acción explícita)',
           paragraphs: [
-            'Utilizamos Cloudflare (Workers, D1 y Durable Objects) para alojar la aplicación y enrutar solicitudes de red, lo que implica el procesamiento transitorio de direcciones IP en el borde para seguridad y protección frente a ataques DDoS. Google LLC procesa la autenticación solo cuando eliges iniciar sesión con Google.',
+            'Las funciones de exploración de partidas públicas de jugadores, retransmisiones de torneos, estudios públicos y consultas de tablas de finales Syzygy de hasta 7 piezas utilizan las API públicas de solo lectura de Lichess (lichess.org y tablebase.lichess.ovh) únicamente cuando tú inicias la búsqueda o consulta.',
+            'ELOQUEST nunca realiza solicitudes pasivas ni en segundo plano a Lichess, no envía cookies ni información personal identificable (PII) y guarda en caché local (IndexedDB) las respuestas para que puedas revisarlas sin conexión. El archivo de Clásicos Maestros incluido y los paquetes de tácticas funcionan 100 % sin conexión.',
           ],
         },
         {
-          heading: '5. Retención, eliminación en un clic y derechos',
+          heading: '5. Proveedores de infraestructura y servicios externos opcionales',
+          paragraphs: [
+            'Utilizamos Cloudflare (Workers, D1 y Durable Objects) para alojar la aplicación y enrutar solicitudes de red, lo que implica el procesamiento transitorio de direcciones IP en el borde para seguridad y protección frente a ataques DDoS. Google LLC procesa la autenticación solo cuando eliges iniciar sesión con Google, y Lichess recibe solicitudes públicas de solo lectura únicamente cuando utilizas de forma explícita el buscador de Lichess o la consulta de tablas Syzygy.',
+          ],
+        },
+        {
+          heading: '6. Retención, eliminación en un clic y derechos',
           paragraphs: [
             'Puedes eliminar permanentemente tu cuenta en la nube en cualquier momento desde Perfil → Ajustes → Eliminar cuenta en la nube. Esta acción borra de inmediato tu perfil y el hash de identidad de Cloudflare D1 y cierra tu sesión sin borrar tu progreso local.',
             'Además, las cuentas en la nube inactivas durante más de 18 meses se purgan automáticamente mediante una tarea programada semanal.',
@@ -87,7 +94,7 @@ export function getPrivacyPolicy(
       {
         heading: '1. Local-first mode by default (no account required)',
         paragraphs: [
-          'ELOQUEST runs locally in your browser by default. Your game archive, SuperMemo 2 (SM-2) spaced repetition cards, training stats, preferences, and JSON backups remain on your device via localStorage and the Progressive Web App (PWA) offline cache.',
+          'ELOQUEST runs locally in your browser by default. Your game archive, SuperMemo 2 (SM-2) spaced repetition cards, tactical puzzle packs, cached study data, training stats, preferences, and JSON backups remain on your device via localStorage, IndexedDB, and the Progressive Web App (PWA) offline cache.',
           'We do not use advertising cookies, cross-site trackers, or third-party analytics. All fonts are self-hosted with the application.',
         ],
       },
@@ -111,13 +118,20 @@ export function getPrivacyPolicy(
         ],
       },
       {
-        heading: '4. Infrastructure sub-processors',
+        heading: '4. Optional public Lichess APIs (strictly user-initiated)',
         paragraphs: [
-          'ELOQUEST is hosted on Cloudflare (Workers, D1, and Durable Objects), which transiently processes network metadata such as IP addresses at the edge for routing and DDoS mitigation. Google LLC processes authentication only when you select Sign in with Google.',
+          'Browsing public Lichess player games, tournament broadcasts, public studies, and querying the 7-piece Syzygy endgame tablebase use public, read-only Lichess endpoints (lichess.org and tablebase.lichess.ovh) strictly when you explicitly trigger a search or lookup.',
+          'ELOQUEST makes zero passive or background requests to Lichess, sends no cookies or personally identifiable information (PII), and caches responses locally in IndexedDB so repeat lookups work offline. The bundled Master Classics archive and puzzle packs work 100% offline.',
         ],
       },
       {
-        heading: '5. Data retention, one-click deletion, and your rights',
+        heading: '5. Infrastructure sub-processors and optional external services',
+        paragraphs: [
+          'ELOQUEST is hosted on Cloudflare (Workers, D1, and Durable Objects), which transiently processes network metadata such as IP addresses at the edge for routing and DDoS mitigation. Google LLC processes authentication only when you select Sign in with Google, and Lichess receives read-only public API requests only when you explicitly invoke the Lichess browser or Syzygy tablebase lookup.',
+        ],
+      },
+      {
+        heading: '6. Data retention, one-click deletion, and your rights',
         paragraphs: [
           'You can permanently delete your cloud account at any time in one click from Profile → Settings → Delete cloud account. Deletion erases your player record and hashed OAuth link from Cloudflare D1 and clears your session cookie while keeping your local device progress intact.',
           'Cloud accounts with no activity for 18 months are purged automatically by a weekly cleanup job.',
@@ -142,18 +156,18 @@ export function getTermsOfService(
         {
           heading: '1. Servicio tal cual y disponibilidad',
           paragraphs: [
-            'ELOQUEST es un proyecto web de entrenamiento de ajedrez ofrecido de forma gratuita y tal cual (as-is), sin garantías de disponibilidad ininterrumpida para los servicios opcionales en la nube (rankings y salas multijugador). Las funciones sin conexión permanecen disponibles en tu dispositivo incluso si los servicios en la nube no están activos.',
+            'ELOQUEST es un proyecto web de entrenamiento de ajedrez ofrecido de forma gratuita y tal cual (as-is), sin garantías de disponibilidad ininterrumpida para los servicios opcionales en la nube (rankings y salas multijugador) ni para las API públicas externas de solo lectura (lichess.org y tablebase.lichess.ovh). Las funciones sin conexión, el archivo de Clásicos Maestros y los paquetes de tácticas permanecen disponibles en tu dispositivo incluso sin acceso a la red.',
           ],
         },
         {
           heading: '2. Juego limpio y conducta aceptable',
           paragraphs: [
-            'Al usar apodos públicos, clasificaciones globales o partidas multijugador en línea, aceptas:',
+            'Al usar apodos públicos, clasificaciones globales, consultas opcionales a API públicas o partidas multijugador en línea, aceptas:',
           ],
           bullets: [
             'No elegir apodos ofensivos, ilegales ni que suplanten a otras personas.',
-            'No usar motores de ajedrez (como Stockfish) ni asistencia externa durante partidas PvP clasificatorias contra otros humanos.',
-            'No automatizar solicitudes, manipular registros de progreso ni intentar sobrecargar la API o las salas en tiempo real.',
+            'No usar motores de ajedrez (como Stockfish) ni tablas de finales durante partidas PvP clasificatorias contra otros humanos.',
+            'No automatizar solicitudes, manipular registros de progreso ni intentar sobrecargar nuestra API, las salas en tiempo real ni los servicios públicos de Lichess.',
           ],
         },
         {
@@ -163,9 +177,9 @@ export function getTermsOfService(
           ],
         },
         {
-          heading: '4. Licencias de código abierto y contacto',
+          heading: '4. Licencias de código abierto, datos CC0 y contacto',
           paragraphs: [
-            'ELOQUEST integra motores y bibliotecas de código abierto, incluidos Stockfish 19 y Stockfish.js 19 bajo licencia GNU GPLv3, así como chess.js bajo licencia BSD-2-Clause. Puedes consultar los créditos completos en la sección de licencias dentro de la aplicación.',
+            'ELOQUEST integra motores y bibliotecas de código abierto, incluidos Stockfish 19 y Stockfish.js 19 bajo licencia GNU GPLv3, chess.js bajo licencia BSD-2-Clause, y datos abiertos bajo licencia Creative Commons Zero (CC0 1.0) derivados de database.lichess.org y lichess-org/chess-openings. Puedes consultar los créditos completos en la sección de licencias dentro de la aplicación.',
             `Si tienes preguntas sobre estos términos, escribe a ${contactEmail}.`,
           ],
         },
@@ -182,18 +196,18 @@ export function getTermsOfService(
       {
         heading: '1. As-is service and availability',
         paragraphs: [
-          'ELOQUEST is provided free of charge on an as-is and as-available basis without uptime warranties for optional cloud features (Google Sign-In, global leaderboards, and online multiplayer rooms). Core offline training features continue to work locally on your device even if cloud services are unavailable.',
+          'ELOQUEST is provided free of charge on an as-is and as-available basis without uptime warranties for optional cloud features (Google Sign-In, global leaderboards, and online multiplayer rooms) or optional external read-only public APIs (lichess.org and tablebase.lichess.ovh). Core offline training features, the Master Classics pack, and tactical puzzle packs continue to work locally on your device even when offline.',
         ],
       },
       {
         heading: '2. Fair play and acceptable use',
         paragraphs: [
-          'When using optional cloud profiles, leaderboards, or online multiplayer, you agree:',
+          'When using optional cloud profiles, leaderboards, external public API lookups, or online multiplayer, you agree:',
         ],
         bullets: [
           'Not to choose offensive, unlawful, or impersonating display names.',
-          'Not to use chess engines (including Stockfish) or outside assistance during rated human-versus-human PvP matches.',
-          'Not to abuse, scrape, or attempt to spoof leaderboard check-ins, ratings, or real-time room APIs.',
+          'Not to use chess engines (including Stockfish) or endgame tablebases during rated human-versus-human PvP matches.',
+          'Not to abuse, scrape, or attempt to spoof leaderboard check-ins, ratings, real-time room APIs, or public Lichess endpoints.',
         ],
       },
       {
@@ -203,9 +217,9 @@ export function getTermsOfService(
         ],
       },
       {
-        heading: '4. Open-source software and contact',
+        heading: '4. Open-source software, CC0 datasets, and contact',
         paragraphs: [
-          'ELOQUEST incorporates open-source software including Stockfish 19 and Stockfish.js 19 (GNU GPLv3) and chess.js (BSD-2-Clause). Full license attributions are available inside the app under Profile → Settings → Legal and open source.',
+          'ELOQUEST incorporates open-source software including Stockfish 19 and Stockfish.js 19 (GNU GPLv3), chess.js (BSD-2-Clause), and Creative Commons Zero (CC0 1.0) public-domain chess datasets derived from database.lichess.org and lichess-org/chess-openings. Full attributions are available inside the app under Profile → Settings → Legal and open source.',
           `Send questions about these terms to ${contactEmail}.`,
         ],
       },
@@ -251,6 +265,45 @@ export const OPEN_SOURCE_LICENSES: OpenSourceLicenseEntry[] = [
     notes: {
       en: 'FIDE-compliant chess move generation, validation, FEN, and PGN parsing on both client and Durable Object server.',
       es: 'Generación y validación de jugadas FIDE, FEN y PGN en el cliente y en el servidor Durable Object.',
+    },
+  },
+  {
+    name: 'Lichess Open Database (Puzzles & Public Datasets)',
+    license: 'CC0 1.0 Public Domain',
+    url: 'https://database.lichess.org',
+    linkLabel: {
+      en: 'Visit Lichess Open Database',
+      es: 'Visitar base de datos abierta de Lichess',
+    },
+    notes: {
+      en: 'Creative Commons Zero (CC0 1.0) public-domain puzzle and game datasets inspiring ELOQUEST offline tiered puzzle packs.',
+      es: 'Conjuntos de datos públicos Creative Commons Zero (CC0 1.0) de tácticas y partidas que inspiran los paquetes sin conexión de ELOQUEST.',
+    },
+  },
+  {
+    name: 'Lichess Chess Openings (ECO Dataset)',
+    license: 'CC0 1.0 Public Domain',
+    url: 'https://github.com/lichess-org/chess-openings',
+    linkLabel: {
+      en: 'View Lichess chess-openings repository',
+      es: 'Ver repositorio lichess-org/chess-openings',
+    },
+    notes: {
+      en: 'Encyclopaedia of Chess Openings (ECO) nomenclature and opening book lines released under CC0 1.0 Public Domain.',
+      es: 'Nomenclatura ECO y líneas de aperturas publicadas bajo licencia CC0 1.0 Dominio Público.',
+    },
+  },
+  {
+    name: 'Lichess Public API & Syzygy 7-Piece Tablebase',
+    license: 'AGPLv3 / Public Read-Only API',
+    url: 'https://lichess.org/api',
+    linkLabel: {
+      en: 'View Lichess API documentation',
+      es: 'Ver documentación de la API de Lichess',
+    },
+    notes: {
+      en: 'Optional, strictly user-initiated read-only endpoints (lichess.org and tablebase.lichess.ovh) for browsing public games, broadcasts, studies, and 7-piece Syzygy endgames.',
+      es: 'Servicios públicos opcionales de solo lectura activados solo por el usuario (lichess.org y tablebase.lichess.ovh) para partidas públicas, retransmisiones, estudios y finales Syzygy de 7 piezas.',
     },
   },
   {

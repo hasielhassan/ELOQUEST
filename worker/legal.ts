@@ -73,7 +73,11 @@ function renderLegalHtml(
 
   const ossHtml =
     kind === 'terms'
-      ? `<section><h2>${locale === 'es' ? 'Licencias de código abierto' : 'Open-source licenses'}</h2><ul>${OPEN_SOURCE_LICENSES.map(
+      ? `<section><h2>${
+          locale === 'es'
+            ? 'Licencias de código abierto y datos públicos CC0'
+            : 'Open-source licenses and CC0 public datasets'
+        }</h2><ul>${OPEN_SOURCE_LICENSES.map(
           (item) => {
             const label =
               item.linkLabel?.[locale] ??

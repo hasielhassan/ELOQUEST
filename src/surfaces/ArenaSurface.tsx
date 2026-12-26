@@ -4,13 +4,18 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cpu,
+  Eye,
+  EyeOff,
   Flag,
   Flame,
   GitBranch,
   Globe,
   Heart,
+  Infinity as InfinityIcon,
   Lightbulb,
   Microscope,
   RefreshCw,
@@ -21,16 +26,28 @@ import {
   Undo2,
   Upload,
   Users,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from 'lucide-react';
+import { BotAvatar } from '../components/BotAvatar';
+import { BotSelectorPanel } from '../components/BotSelectorPanel';
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { EvalGraph, type EvalGraphPoint } from '../components/EvalGraph';
+import { LichessGameBrowser } from '../components/LichessGameBrowser';
 import { MoveHistoryPanel } from '../components/MoveHistoryPanel';
 import { OnlineArenaPanel } from '../components/OnlineArenaPanel';
 import { PlayerStrip } from '../components/PlayerStrip';
+import { SyzygyTablebaseCard } from '../components/SyzygyTablebaseCard';
+import {
+  formatBlindfoldMoveAnnouncement,
+  formatSanForSpeech,
+  type SpokenGameStatus,
+} from '../core/audio/SanSpeechFormatter';
 import { soundEngine } from '../core/audio/SoundEngine';
+import { webSpeechEngine } from '../core/audio/WebSpeechEngine';
 import {
   ChessRules,
   STARTING_FEN,
@@ -47,6 +64,8 @@ import {
   isBookPosition,
 } from '../core/chess/OpeningsBook';
 import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
+import type { StudyGameRecord } from '../core/cloud/LichessService';
+import { selectBotPersonalityMove } from '../core/engine/BotPersonalityEngine';
 import { stockfishService } from '../core/engine/StockfishService';
 import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type {
@@ -58,12 +77,13 @@ import type {
   MoveQuality,
   PieceColor,
   PromotionPiece,
-  Puzzle,
   SquareBadge,
+  VoiceVerbosity,
 } from '../core/storage/types';
 import {
   detectSacrificeMove,
   extractMoveFacts,
+  type MoveFacts,
 } from '../core/training/ChessFactExtractor';
 import {
   buildCoachCommentary,
@@ -75,13 +95,27 @@ import {
   type ReviewProgress,
 } from '../core/training/GameReviewService';
 import { calculateEloDelta } from '../core/training/RatingEngine';
+import {
+  getBotById,
+  HISTORICAL_BOTS,
+  pickBotDialogue,
+} from '../data/bots/historicalBots';
+import type { BotDialogueEvent, BotProfile } from '../data/bots/types';
+import {
+  buildEscalatingRushQueue,
+  loadPuzzlePack,
+  PUZZLE_PACKS_BY_ID,
+  type ExtendedPuzzle,
+  type PuzzleBandId,
+} from '../data/puzzlePacks';
 import aiMatchImg from '../assets/ai-match.webp';
 import { Modal } from '../design-system/components/Modal';
-import { PUZZLE_BANK } from '../data/puzzles';
 import { useApp } from '../state/AppContext';
 
 type ArenaTab = 'play' | 'online' | 'rush' | 'analysis';
 type PlaySubMode = 'ai' | 'friend';
+type RushMode = '3min' | '5min' | 'survival';
+type RushBandSelection = 'all' | PuzzleBandId;
 
 interface TimeControlOption {
   id: string;
@@ -101,20 +135,39 @@ const TIME_CONTROLS: TimeControlOption[] = [
   { id: '0+0', label: 'Unlimited', baseSeconds: 0, incrementSeconds: 0 },
 ];
 
-interface BotPreset {
-  id: string;
-  labelEn: string;
-  labelEs: string;
-  elo: number;
+const DEFAULT_HISTORICAL_BOT: BotProfile =
+  getBotById('alan-turing') ?? HISTORICAL_BOTS[0];
+
+const VOICE_MODES: ReadonlyArray<{ value: VoiceVerbosity; labelKey: TranslationKey }> = [
+  { value: 'off', labelKey: 'voiceOff' },
+  { value: 'moves', labelKey: 'voiceMoves' },
+  { value: 'coach', labelKey: 'voiceCoach' },
+  { value: 'blindfold', labelKey: 'voiceBlindfold' },
+];
+
+const RUSH_BAND_OPTIONS: ReadonlyArray<{ id: RushBandSelection; labelKey: TranslationKey }> = [
+  { id: 'all', labelKey: 'rushBandAll' },
+  { id: 'beginner', labelKey: 'rushBandBeginner' },
+  { id: 'club', labelKey: 'rushBandClub' },
+  { id: 'advanced', labelKey: 'rushBandAdvanced' },
+  { id: 'master', labelKey: 'rushBandMaster' },
+];
+
+function resolveBotProfile(botId?: string): BotProfile {
+  if (!botId) return DEFAULT_HISTORICAL_BOT;
+  return getBotById(botId) ?? DEFAULT_HISTORICAL_BOT;
 }
 
-const BOT_PRESETS: BotPreset[] = [
-  { id: 'beginner', labelEn: 'Beginner', labelEs: 'Principiante', elo: 700 },
-  { id: 'intermediate', labelEn: 'Intermediate', labelEs: 'Intermedio', elo: 1150 },
-  { id: 'club', labelEn: 'Club Pro', labelEs: 'Club Pro', elo: 1550 },
-  { id: 'master', labelEn: 'Master', labelEs: 'Maestro', elo: 2000 },
-  { id: 'gm', labelEn: 'Grandmaster', labelEs: 'Gran Maestro', elo: 2400 },
-];
+function statusToSpokenGameStatus(
+  status: GameStatus,
+  inCheck: boolean,
+): SpokenGameStatus | undefined {
+  if (status.type === 'checkmate') return 'checkmate';
+  if (status.type === 'stalemate') return 'stalemate';
+  if (status.over) return 'draw';
+  if (inCheck) return 'check';
+  return undefined;
+}
 
 interface BranchPracticeContext {
   startFen: string;
@@ -192,6 +245,7 @@ function extractPgnStartFen(pgn: string): string {
 export const ArenaSurface: React.FC = () => {
   const {
     user,
+    pwa,
     engineStatus,
     ensureEngineReady,
     arenaIntent,
@@ -200,6 +254,9 @@ export const ArenaSurface: React.FC = () => {
     addXp,
     updatePuzzleRating,
     setPremoveEnabled,
+    setVoiceVerbosity,
+    setBlindfoldMode,
+    setSelectedBotId,
     recordGameResult,
     recordPuzzleResult,
     updateUser,
@@ -207,6 +264,7 @@ export const ArenaSurface: React.FC = () => {
 
   const es = user.locale === 'es';
   const labImportId = useId();
+  const branchBotSelectId = useId();
 
   // Top-level Arena mode
   const [activeTab, setActiveTab] = useState<ArenaTab>('play');
@@ -215,7 +273,14 @@ export const ArenaSurface: React.FC = () => {
   // ==================== PLAY (AI & FRIEND) STATE ====================
   const [inMatch, setInMatch] = useState<boolean>(false);
   const [playMode, setPlayMode] = useState<PlaySubMode>('ai');
-  const [botPreset, setBotPreset] = useState<BotPreset>(BOT_PRESETS[1]);
+  const selectedBot = useMemo<BotProfile>(
+    () => resolveBotProfile(user.selectedBotId),
+    [user.selectedBotId],
+  );
+  const [botDialogue, setBotDialogue] = useState<string>(() =>
+    pickBotDialogue(resolveBotProfile(user.selectedBotId), 'opening', user.locale),
+  );
+  const [botLastFromBook, setBotLastFromBook] = useState<boolean>(false);
   const [timeControl, setTimeControl] = useState<TimeControlOption>(TIME_CONTROLS[5]);
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('w');
   const [coachEnabled, setCoachEnabled] = useState<boolean>(true);
@@ -258,10 +323,13 @@ export const ArenaSurface: React.FC = () => {
   const matchActiveRef = useRef<boolean>(false);
   const matchEvalTokenRef = useRef<number>(0);
   const playerColorRef = useRef<PieceColor>('w');
-  const botPresetRef = useRef<BotPreset>(BOT_PRESETS[1]);
+  const selectedBotRef = useRef<BotProfile>(selectedBot);
   const playModeRef = useRef<PlaySubMode>('ai');
   const branchContextRef = useRef<BranchPracticeContext | null>(null);
   const premoveRef = useRef<PremoveSpec | null>(null);
+  const voiceVerbosityRef = useRef<VoiceVerbosity>(user.voiceVerbosity ?? 'off');
+  const blindfoldModeRef = useRef<boolean>(Boolean(user.blindfoldMode));
+  const localeRef = useRef(user.locale);
   const prevEvalRef = useRef<{ score: EngineScore; bestMove: string | null; pv: string[] }>({
     score: { type: 'cp', value: 15 },
     bestMove: 'e2e4',
@@ -271,10 +339,89 @@ export const ArenaSurface: React.FC = () => {
 
   useEffect(() => {
     playerColorRef.current = playerColor;
-    botPresetRef.current = botPreset;
+    selectedBotRef.current = selectedBot;
     playModeRef.current = playMode;
     branchContextRef.current = branchContext;
-  }, [playerColor, botPreset, playMode, branchContext]);
+    voiceVerbosityRef.current = user.voiceVerbosity ?? 'off';
+    blindfoldModeRef.current = Boolean(user.blindfoldMode);
+    localeRef.current = user.locale;
+  }, [
+    playerColor,
+    selectedBot,
+    playMode,
+    branchContext,
+    user.voiceVerbosity,
+    user.blindfoldMode,
+    user.locale,
+  ]);
+
+  const triggerBotDialogue = useCallback(
+    (bot: BotProfile, event: BotDialogueEvent) => {
+      setBotDialogue(pickBotDialogue(bot, event, localeRef.current));
+    },
+    [],
+  );
+
+  const announceMoveSpeech = useCallback(
+    (params: {
+      san: string;
+      color: PieceColor;
+      moveNumber: number;
+      coachingText?: string;
+      facts?: MoveFacts;
+      gameStatus?: SpokenGameStatus;
+    }) => {
+      const verbosity = voiceVerbosityRef.current;
+      if (verbosity === 'off') return;
+      const loc = localeRef.current;
+
+      if (verbosity === 'blindfold' || blindfoldModeRef.current) {
+        const phrase = formatBlindfoldMoveAnnouncement(
+          {
+            san: params.san,
+            color: params.color,
+            moveNumber: params.moveNumber,
+            coachingText: verbosity === 'blindfold' || verbosity === 'coach' ? params.coachingText : undefined,
+            facts: params.facts,
+            gameStatus: params.gameStatus,
+          },
+          loc,
+        );
+        void webSpeechEngine.speak(phrase, { locale: loc, category: 'blindfold' });
+        return;
+      }
+
+      if (verbosity === 'coach') {
+        const moveText = formatSanForSpeech(params.san, loc, {
+          color: params.color,
+          facts: params.facts,
+          gameStatus: params.gameStatus,
+        });
+        const combined = params.coachingText
+          ? `${moveText}. ${params.coachingText}`
+          : moveText;
+        void webSpeechEngine.speak(combined, { locale: loc, category: 'coach' });
+        return;
+      }
+
+      const moveText = formatSanForSpeech(params.san, loc, {
+        color: params.color,
+        facts: params.facts,
+        gameStatus: params.gameStatus,
+      });
+      void webSpeechEngine.speak(moveText, { locale: loc, category: 'move' });
+    },
+    [],
+  );
+
+  const handleEnableBlindfoldVoice = useCallback(() => {
+    const nextEnabled = !(Boolean(user.blindfoldMode) && user.voiceVerbosity === 'blindfold');
+    setBlindfoldMode(nextEnabled);
+    setVoiceVerbosity(nextEnabled ? 'blindfold' : 'off');
+    if (nextEnabled) {
+      webSpeechEngine.unlock();
+    }
+  }, [setBlindfoldMode, setVoiceVerbosity, user.blindfoldMode, user.voiceVerbosity]);
 
   const updatePremove = useCallback((next: PremoveSpec | null) => {
     premoveRef.current = next;
@@ -282,16 +429,20 @@ export const ArenaSurface: React.FC = () => {
   }, []);
 
   // ==================== PUZZLE RUSH STATE ====================
+  const [rushMode, setRushMode] = useState<RushMode>('3min');
+  const [rushBand, setRushBand] = useState<RushBandSelection>('all');
   const [rushRunning, setRushRunning] = useState<boolean>(false);
   const [rushScore, setRushScore] = useState<number>(0);
   const [rushLives, setRushLives] = useState<number>(3);
   const [rushTime, setRushTime] = useState<number>(180);
-  const [rushQueue, setRushQueue] = useState<Puzzle[]>([]);
+  const [rushQueue, setRushQueue] = useState<ExtendedPuzzle[]>([]);
   const [rushStep, setRushStep] = useState<number>(0);
   const [rushFen, setRushFen] = useState<string>(STARTING_FEN);
+  const [rushSideToMove, setRushSideToMove] = useState<PieceColor>('w');
   const [rushLastMove, setRushLastMove] = useState<{ from: string; to: string } | null>(null);
   const [rushBadge, setRushBadge] = useState<SquareBadge | null>(null);
   const [rushLocked, setRushLocked] = useState<boolean>(false);
+  const rushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rushSummary, setRushSummary] = useState<{
     reason: string;
     score: number;
@@ -315,15 +466,18 @@ export const ArenaSurface: React.FC = () => {
   const [labError, setLabError] = useState<string | null>(null);
   const [labImportText, setLabImportText] = useState<string>('');
   const [labImportOpen, setLabImportOpen] = useState<boolean>(false);
+  const [labBrowserOpen, setLabBrowserOpen] = useState<boolean>(true);
   const [labReview, setLabReview] = useState<GameReviewResult | null>(null);
   const [labReviewRunning, setLabReviewRunning] = useState<boolean>(false);
   const [labReviewProgress, setLabReviewProgress] = useState<ReviewProgress | null>(null);
   const [labReviewError, setLabReviewError] = useState<string | null>(null);
 
-  // Clean up any in-flight CAPS review on unmount
+  // Clean up any in-flight CAPS review, rush timers, or active speech on unmount
   useEffect(() => {
     return () => {
       labReviewAbortRef.current?.abort();
+      if (rushTimerRef.current) clearTimeout(rushTimerRef.current);
+      webSpeechEngine.stop();
     };
   }, []);
 
@@ -600,12 +754,12 @@ export const ArenaSurface: React.FC = () => {
 
   // ==================== PUZZLE RUSH TIMER ====================
   useEffect(() => {
-    if (!rushRunning) return;
+    if (!rushRunning || rushMode === 'survival') return;
     const timer = setInterval(() => {
       setRushTime((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          endRush(es ? '¡Se acabó el tiempo!' : 'Time is up!', rushScore);
+          endRush(t(localeRef.current, 'rushTimeUp'), rushScore);
           return 0;
         }
         return prev - 1;
@@ -613,14 +767,15 @@ export const ArenaSurface: React.FC = () => {
     }, 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rushRunning, rushScore]);
+  }, [rushRunning, rushMode, rushScore]);
 
   // Keyboard navigation for move history (ArrowLeft / ArrowRight)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (
         document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLTextAreaElement
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLSelectElement
       ) {
         return;
       }
@@ -656,7 +811,7 @@ export const ArenaSurface: React.FC = () => {
 
     const activePlayMode = playModeRef.current;
     const activePlayerColor = playerColorRef.current;
-    const activeBot = botPresetRef.current;
+    const activeBot = selectedBotRef.current;
     const activeBranch = branchContextRef.current;
     const isUnrated = Boolean(activeBranch?.unratedPractice);
 
@@ -670,6 +825,14 @@ export const ArenaSurface: React.FC = () => {
           : status.winner === activePlayerColor
             ? 'win'
             : 'loss';
+    }
+
+    if (activePlayMode === 'ai') {
+      if (result === 'win') {
+        triggerBotDialogue(activeBot, 'loss');
+      } else if (result === 'loss') {
+        triggerBotDialogue(activeBot, 'win');
+      }
     }
 
     const startTurn = new ChessRules(matchStartFen).turn();
@@ -691,7 +854,7 @@ export const ArenaSurface: React.FC = () => {
       !isUnrated && activePlayMode === 'ai'
         ? calculateEloDelta(
             user.elo,
-            activeBot.elo,
+            activeBot.estimatedElo,
             result,
             user.gamesPlayed,
             user.ratingDeviation,
@@ -738,11 +901,11 @@ export const ArenaSurface: React.FC = () => {
         playerColor: activePlayerColor,
         opponentName:
           activePlayMode === 'ai'
-            ? `Stockfish 19 (${es ? activeBot.labelEs : activeBot.labelEn})`
+            ? activeBot.name
             : es
               ? 'Amigo (local)'
               : 'Local friend',
-        opponentElo: activePlayMode === 'ai' ? activeBot.elo : user.elo,
+        opponentElo: activePlayMode === 'ai' ? activeBot.estimatedElo : user.elo,
         timeControlLabel: timeControl.label,
         result,
         termination,
@@ -761,7 +924,7 @@ export const ArenaSurface: React.FC = () => {
       isUnrated
         ? t(user.locale, 'branchBannerTitle')
         : activePlayMode === 'ai'
-          ? 'Stockfish 19'
+          ? activeBot.name
           : 'Pass & Play',
     );
     soundEngine.play(result === 'win' ? 'victory' : 'check');
@@ -789,19 +952,30 @@ export const ArenaSurface: React.FC = () => {
   const triggerStockfishReply = async (currentMoves: AnalyzedMoveRecord[]) => {
     if (!matchActiveRef.current) return;
     const token = ++matchEvalTokenRef.current;
+    const activeBot = selectedBotRef.current;
     setAiThinking(true);
+    const startedAt = Date.now();
     try {
       await ensureEngineReady();
       if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
 
       const currentFen = rulesRef.current.fen();
-      const res = await stockfishService.getBotMove(
-        currentFen,
-        botPresetRef.current.elo,
-      );
+      const moverColor = rulesRef.current.turn();
+      const uciHistory = currentMoves.map((m) => m.uci);
+      const selection = await selectBotPersonalityMove(currentFen, activeBot, {
+        uciHistory,
+      });
       if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
 
-      let uci = res.bestMove;
+      // Apply realistic human-like think pacing (bounded so UI stays responsive)
+      const targetDelayMs = Math.min(2200, Math.max(0, selection.thinkDelayMs));
+      const elapsedMs = Date.now() - startedAt;
+      if (targetDelayMs > elapsedMs) {
+        await new Promise<void>((resolve) => setTimeout(resolve, targetDelayMs - elapsedMs));
+      }
+      if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
+
+      let uci: string | null = selection.uci;
       if (!uci) {
         const legal = rulesRef.current.getLegalMoves();
         uci = legal[0]?.uci ?? null;
@@ -810,6 +984,13 @@ export const ArenaSurface: React.FC = () => {
 
       const moved = rulesRef.current.makeUciMove(uci);
       if (!moved) return;
+
+      setBotLastFromBook(selection.source === 'book');
+      if (selection.cpLoss >= 180) {
+        triggerBotDialogue(activeBot, 'blunder');
+      } else if (moved.san.includes('#')) {
+        triggerBotDialogue(activeBot, 'win');
+      }
 
       // Apply Fischer increment to bot clock
       if (timeControl.incrementSeconds > 0) {
@@ -822,7 +1003,7 @@ export const ArenaSurface: React.FC = () => {
 
       const afterFen = rulesRef.current.fen();
       // Quick background eval so we know the best response for player's upcoming move
-      let nextScore: EngineScore = res.lines[0]?.score ?? evalScore;
+      let nextScore: EngineScore = evalScore;
       let nextBest: string | null = null;
       let nextPv: string[] = [];
       try {
@@ -857,8 +1038,9 @@ export const ArenaSurface: React.FC = () => {
       setFen(afterFen);
       setBadge(null);
 
+      const inCheckNow = rulesRef.current.inCheck();
       soundEngine.play(
-        rulesRef.current.inCheck()
+        inCheckNow
           ? 'check'
           : moved.isCastle
             ? 'castle'
@@ -868,6 +1050,13 @@ export const ArenaSurface: React.FC = () => {
       );
 
       const status = rulesRef.current.getStatus();
+      announceMoveSpeech({
+        san: moved.san,
+        color: moverColor,
+        moveNumber: Math.ceil(updatedMoves.length / 2),
+        gameStatus: statusToSpokenGameStatus(status, inCheckNow),
+      });
+
       if (status.over) {
         finalizeGame(status, updatedMoves);
       }
@@ -878,6 +1067,7 @@ export const ArenaSurface: React.FC = () => {
 
   const startMatch = (options?: StartMatchOptions) => {
     void ensureEngineReady();
+    webSpeechEngine.unlock();
     stockfishService.newGame();
     const token = ++matchEvalTokenRef.current;
     updatePremove(null);
@@ -889,12 +1079,14 @@ export const ArenaSurface: React.FC = () => {
     }
 
     const resolvedBot = options?.botId
-      ? BOT_PRESETS.find((b) => b.id === options.botId) ?? botPresetRef.current
-      : botPresetRef.current;
-    if (resolvedBot.id !== botPresetRef.current.id) {
-      botPresetRef.current = resolvedBot;
-      setBotPreset(resolvedBot);
+      ? resolveBotProfile(options.botId)
+      : selectedBotRef.current;
+    if (resolvedBot.id !== selectedBotRef.current.id) {
+      selectedBotRef.current = resolvedBot;
+      setSelectedBotId(resolvedBot.id);
     }
+    setBotLastFromBook(false);
+    triggerBotDialogue(resolvedBot, 'opening');
 
     const requestedFen = options?.startFen?.trim();
     const initialRules = requestedFen ? new ChessRules(requestedFen) : new ChessRules();
@@ -953,9 +1145,7 @@ export const ArenaSurface: React.FC = () => {
       body: isCustomBranch
         ? t(user.locale, 'branchUnratedNote')
         : resolvedMode === 'ai'
-          ? es
-            ? `Juegas con ${chosenColor === 'w' ? 'blancas' : 'negras'} contra Stockfish 19 (${resolvedBot.elo} Elo). Controla el centro.`
-            : `You play ${chosenColor === 'w' ? 'White' : 'Black'} vs. Stockfish 19 (${resolvedBot.elo} Elo). Control the center.`
+          ? `${tf(user.locale, 'botsPlayVs', { name: resolvedBot.name })} (${tf(user.locale, 'botsEloBadge', { elo: resolvedBot.estimatedElo })}).`
           : es
             ? 'Partida local contra un amigo. Mueven las blancas primero.'
             : 'Local pass and play match started. White moves first.',
@@ -1008,6 +1198,7 @@ export const ArenaSurface: React.FC = () => {
     promotion?: PromotionPiece,
   ) => {
     if (aiThinking || gameOverModal) return;
+    webSpeechEngine.unlock();
     // If inspecting earlier ply, snap to live board
     if (viewPly !== moves.length) {
       setViewPly(moves.length);
@@ -1033,8 +1224,9 @@ export const ArenaSurface: React.FC = () => {
     setFen(afterFen);
     setArrows([]);
 
+    const inCheckNow = rulesRef.current.inCheck();
     soundEngine.play(
-      rulesRef.current.inCheck()
+      inCheckNow
         ? 'check'
         : moved.isCastle
           ? 'castle'
@@ -1044,10 +1236,13 @@ export const ArenaSurface: React.FC = () => {
     );
 
     const status = rulesRef.current.getStatus();
+    const moveNumber = Math.ceil((moves.length + 1) / 2);
 
     // Evaluate with Stockfish 19 for genuine move classification & Tier 0 Coach Nova narration
     let scoreAfter: EngineScore = beforeSnapshot.score;
     let classification = undefined;
+    let spokenCoachText: string | undefined;
+    let spokenFacts: MoveFacts | undefined;
     if (coachEnabled && !status.over) {
       try {
         await ensureEngineReady();
@@ -1106,10 +1301,12 @@ export const ArenaSurface: React.FC = () => {
           quality: classification.quality,
         });
         const groundedBody = narrateMoveFacts(facts, user.locale);
+        spokenFacts = facts;
+        spokenCoachText = groundedBody || commentary.body;
 
         setCoachMsg({
           title: commentary.title,
-          body: groundedBody || commentary.body,
+          body: spokenCoachText,
           color: classification.color,
         });
         setBadge({
@@ -1119,6 +1316,11 @@ export const ArenaSurface: React.FC = () => {
         });
         if (classification.quality === 'brilliant') {
           soundEngine.play('brilliant');
+          if (playModeRef.current === 'ai') {
+            triggerBotDialogue(selectedBotRef.current, 'brilliant');
+          }
+        } else if (classification.quality === 'blunder' && playModeRef.current === 'ai') {
+          triggerBotDialogue(selectedBotRef.current, 'blunder');
         }
         setEvalScore(scoreAfter);
         prevEvalRef.current = {
@@ -1130,6 +1332,15 @@ export const ArenaSurface: React.FC = () => {
         // Keep playing seamlessly if evaluation is interrupted
       }
     }
+
+    announceMoveSpeech({
+      san: moved.san,
+      color: moverColor,
+      moveNumber,
+      coachingText: spokenCoachText,
+      facts: spokenFacts,
+      gameStatus: statusToSpokenGameStatus(status, inCheckNow),
+    });
 
     const newRec: AnalyzedMoveRecord = {
       ply: moves.length + 1,
@@ -1306,28 +1517,66 @@ export const ArenaSurface: React.FC = () => {
   };
 
   // ==================== PUZZLE RUSH HANDLERS ====================
-  const loadRushPuzzle = (queue: Puzzle[], index: number) => {
+  const loadRushPuzzle = (queue: ExtendedPuzzle[], index: number) => {
+    if (rushTimerRef.current) {
+      clearTimeout(rushTimerRef.current);
+      rushTimerRef.current = null;
+    }
     const p = queue[index % queue.length];
     setRushStep(0);
+    setRushBadge(null);
+
+    if (p.setupMove) {
+      const afterSetup = new ChessRules(p.fen);
+      const applied = afterSetup.makeUciMove(p.setupMove);
+      setRushSideToMove(applied ? afterSetup.turn() : new ChessRules(p.fen).turn());
+      setRushFen(p.fen);
+      setRushLastMove(null);
+      setRushLocked(true);
+      rushTimerRef.current = setTimeout(() => {
+        if (applied) {
+          setRushFen(afterSetup.fen());
+          setRushLastMove({
+            from: p.setupMove!.slice(0, 2),
+            to: p.setupMove!.slice(2, 4),
+          });
+          soundEngine.play(applied.captured ? 'capture' : 'move');
+        }
+        setRushLocked(false);
+        rushTimerRef.current = null;
+      }, 280);
+      return;
+    }
+
+    setRushSideToMove(new ChessRules(p.fen).turn());
     setRushFen(p.fen);
     setRushLastMove(null);
-    setRushBadge(null);
     setRushLocked(false);
   };
 
   const startRush = () => {
-    const sorted = [...PUZZLE_BANK].sort((a, b) => a.elo - b.elo);
-    setRushQueue(sorted);
+    let queue: ExtendedPuzzle[];
+    if (rushBand === 'all') {
+      queue = buildEscalatingRushQueue();
+    } else {
+      queue = [...PUZZLE_PACKS_BY_ID[rushBand].puzzles].sort((a, b) => a.rating - b.rating);
+      void loadPuzzlePack(rushBand);
+    }
+    setRushQueue(queue);
     setRushScore(0);
     setRushLives(3);
-    setRushTime(180);
+    setRushTime(rushMode === '3min' ? 180 : rushMode === '5min' ? 300 : 0);
     setRushSummary(null);
     setRushRunning(true);
-    loadRushPuzzle(sorted, 0);
+    loadRushPuzzle(queue, 0);
     soundEngine.play('success');
   };
 
   const endRush = (reason: string, finalScore: number) => {
+    if (rushTimerRef.current) {
+      clearTimeout(rushTimerRef.current);
+      rushTimerRef.current = null;
+    }
     setRushRunning(false);
     const isRecord = finalScore > user.puzzleRushBest;
     const xp = finalScore * 20;
@@ -1381,7 +1630,7 @@ export const ArenaSurface: React.FC = () => {
 
       if (!isImmediateMate && nextStep < p.moves.length) {
         setRushLocked(true);
-        setTimeout(() => {
+        rushTimerRef.current = setTimeout(() => {
           const rep = p.moves[nextStep];
           r.makeUciMove(rep);
           setRushFen(r.fen());
@@ -1389,26 +1638,29 @@ export const ArenaSurface: React.FC = () => {
           setRushBadge(null);
           setRushStep(nextStep + 1);
           setRushLocked(false);
+          rushTimerRef.current = null;
         }, 320);
       } else {
         recordPuzzleResult(p.id, 0);
-        updatePuzzleRating(p.elo, 120, true);
+        updatePuzzleRating(p.rating, p.rd, true);
         const nextScore = rushScore + 1;
         setRushScore(nextScore);
         setRushLocked(true);
-        setTimeout(() => loadRushPuzzle(rushQueue, nextScore), 380);
+        rushTimerRef.current = setTimeout(() => {
+          loadRushPuzzle(rushQueue, nextScore);
+        }, 380);
       }
     } else {
-      updatePuzzleRating(p.elo, 120, false);
+      updatePuzzleRating(p.rating, p.rd, false);
       const nextLives = rushLives - 1;
       setRushLives(nextLives);
       setRushBadge({ square: to, symbol: '✗', color: '#d64545' });
       soundEngine.play('error');
       if (nextLives <= 0) {
-        setTimeout(
-          () => endRush(es ? '¡Sin vidas restantes!' : 'Out of lives!', rushScore),
-          420,
-        );
+        rushTimerRef.current = setTimeout(() => {
+          endRush(t(localeRef.current, 'rushOutOfLives'), rushScore);
+          rushTimerRef.current = null;
+        }, 420);
       }
     }
   };
@@ -1419,13 +1671,41 @@ export const ArenaSurface: React.FC = () => {
     const targetFen = ply === 0 ? labStartFen : labMoves[ply - 1].fenAfter;
     setLabFen(targetFen);
     void runLabAnalysis(targetFen);
+
+    if (ply > 0 && labMoves[ply - 1] && voiceVerbosityRef.current !== 'off') {
+      const moveRec = labMoves[ply - 1];
+      const startTurn = new ChessRules(labStartFen).turn();
+      const moverColor: PieceColor =
+        startTurn === 'w'
+          ? (ply - 1) % 2 === 0
+            ? 'w'
+            : 'b'
+          : (ply - 1) % 2 === 0
+            ? 'b'
+            : 'w';
+      const reviewed = labReview?.plies[ply - 1];
+      const explanation = reviewed
+        ? localeRef.current === 'es'
+          ? reviewed.explanationEs
+          : reviewed.explanationEn
+        : undefined;
+      announceMoveSpeech({
+        san: moveRec.san,
+        color: moverColor,
+        moveNumber: Math.ceil(ply / 2),
+        coachingText: explanation,
+      });
+    }
   };
 
   const handleLabMove = (from: string, to: string, promo?: PromotionPiece) => {
+    webSpeechEngine.unlock();
     const r = new ChessRules(labFen);
+    const moverColor = r.turn();
     const moved = r.makeMove(from, to, promo);
     if (!moved) return;
-    soundEngine.play(moved.captured ? 'capture' : 'move');
+    const inCheckNow = r.inCheck();
+    soundEngine.play(inCheckNow ? 'check' : moved.captured ? 'capture' : 'move');
     resetLabReviewState();
     const truncated = labMoves.slice(0, labPly);
     const nextRec: AnalyzedMoveRecord = {
@@ -1441,6 +1721,59 @@ export const ArenaSurface: React.FC = () => {
     setLabPly(nextList.length);
     setLabFen(r.fen());
     void runLabAnalysis(r.fen());
+
+    announceMoveSpeech({
+      san: moved.san,
+      color: moverColor,
+      moveNumber: Math.ceil(nextList.length / 2),
+      gameStatus: statusToSpokenGameStatus(r.getStatus(), inCheckNow),
+    });
+  };
+
+  const handleLabUciMove = (uci: string) => {
+    const clean = uci.trim().toLowerCase();
+    if (clean.length < 4) return;
+    const promo = clean.length >= 5 ? (clean[4] as PromotionPiece) : undefined;
+    handleLabMove(clean.slice(0, 2), clean.slice(2, 4), promo);
+  };
+
+  const handleLoadStudyGame = (game: StudyGameRecord) => {
+    loadPgnIntoLab(game.pgn);
+    pushToast(
+      tf(user.locale, 'browserLoadedToast', {
+        white: game.white,
+        black: game.black,
+      }),
+      'info',
+    );
+  };
+
+  const handleBranchStudyGame = (game: StudyGameRecord) => {
+    const parser = new ChessRules();
+    let targetFen = STARTING_FEN;
+    if (parser.loadPgn(game.pgn)) {
+      if (!parser.getStatus().over) {
+        targetFen = parser.fen();
+      } else {
+        const startFen = extractPgnStartFen(game.pgn);
+        const hist = parser.historyVerbose();
+        const replay = new ChessRules(startFen);
+        const branchPly = Math.min(12, Math.max(1, Math.floor(hist.length / 2)));
+        for (let i = 0; i < branchPly && i < hist.length; i++) {
+          replay.makeUciMove(hist[i].uci);
+        }
+        targetFen = replay.fen();
+      }
+    }
+    setActiveTab('play');
+    startMatch({
+      startFen: targetFen,
+      sourceLabel: `${game.white} vs ${game.black}`,
+      unratedPractice: true,
+      botId: selectedBot.id,
+      playerColor: new ChessRules(targetFen).turn(),
+      playModeOverride: 'ai',
+    });
   };
 
   const handleLabImport = () => {
@@ -1474,6 +1807,7 @@ export const ArenaSurface: React.FC = () => {
       startFen: targetFen,
       sourceLabel: tf(user.locale, 'branchSourceMove', { ply }),
       unratedPractice: true,
+      botId: selectedBot.id,
       playerColor: new ChessRules(targetFen).turn(),
       playModeOverride: 'ai',
     });
@@ -1486,6 +1820,7 @@ export const ArenaSurface: React.FC = () => {
       startFen: targetFen,
       sourceLabel: tf(user.locale, 'branchSourceMatch', { ply }),
       unratedPractice: true,
+      botId: selectedBot.id,
       playerColor: new ChessRules(targetFen).turn(),
       playModeOverride: 'ai',
     });
@@ -1789,30 +2124,18 @@ export const ArenaSurface: React.FC = () => {
                 </div>
 
                 {playMode === 'ai' && (
-                  <div>
-                    <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                      {t(user.locale, 'arenaDifficultyLabel')}
-                    </div>
-                    <div className="eq-wrap-pills">
-                      {BOT_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          aria-pressed={botPreset.id === preset.id}
-                          className={`eq-pill ${botPreset.id === preset.id ? 'eq-pill--active' : ''}`}
-                          onClick={() => {
-                            setBotPreset(preset);
-                            soundEngine.play('click');
-                          }}
-                        >
-                          {es ? preset.labelEs : preset.labelEn}
-                          <span className="eq-mono" style={{ opacity: 0.85, fontSize: '0.75rem' }}>
-                            {preset.elo}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <BotSelectorPanel
+                    selectedBotId={selectedBot.id}
+                    locale={user.locale}
+                    onSelectBot={(bot) => {
+                      setSelectedBotId(bot.id);
+                      setBotDialogue(pickBotDialogue(bot, 'opening', user.locale));
+                    }}
+                    onEnableBlindfoldVoice={handleEnableBlindfoldVoice}
+                    blindfoldVoiceActive={
+                      Boolean(user.blindfoldMode) && user.voiceVerbosity === 'blindfold'
+                    }
+                  />
                 )}
 
                 <div>
@@ -1887,6 +2210,15 @@ export const ArenaSurface: React.FC = () => {
                         <span className="eq-switch-track" aria-hidden="true" />
                         <span>{t(user.locale, 'premoveLabel')}</span>
                       </label>
+                      <label className="eq-switch">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(user.blindfoldMode)}
+                          onChange={(e) => setBlindfoldMode(e.target.checked)}
+                        />
+                        <span className="eq-switch-track" aria-hidden="true" />
+                        <span>{t(user.locale, 'blindfoldModeLabel')}</span>
+                      </label>
                     </div>
                   </div>
                 ) : (
@@ -1924,7 +2256,11 @@ export const ArenaSurface: React.FC = () => {
                     className="eq-btn eq-btn--hero-outline"
                     onClick={() => startMatch()}
                   >
-                    <span>{t(user.locale, 'playTheGame')}</span>
+                    <span>
+                      {playMode === 'ai'
+                        ? tf(user.locale, 'botsPlayVs', { name: selectedBot.name })
+                        : t(user.locale, 'playTheGame')}
+                    </span>
                     <ArrowRight size={19} aria-hidden="true" />
                   </button>
                 </div>
@@ -2035,6 +2371,7 @@ export const ArenaSurface: React.FC = () => {
                           startFen: branchContext.startFen,
                           sourceLabel: branchContext.sourceLabel,
                           unratedPractice: branchContext.unratedPractice,
+                          botId: selectedBot.id,
                           playerColor: side,
                           playModeOverride: 'ai',
                         })
@@ -2043,6 +2380,32 @@ export const ArenaSurface: React.FC = () => {
                       {side === 'w' ? t(user.locale, 'white') : t(user.locale, 'black')}
                     </button>
                   ))}
+                  <label htmlFor={branchBotSelectId} className="eq-sr-only">
+                    {t(user.locale, 'botsBranchOpponentLabel')}
+                  </label>
+                  <select
+                    id={branchBotSelectId}
+                    className="eq-input eq-branch-bot-select"
+                    value={selectedBot.id}
+                    onChange={(e) => {
+                      const nextBotId = e.target.value;
+                      setSelectedBotId(nextBotId);
+                      startMatch({
+                        startFen: branchContext.startFen,
+                        sourceLabel: branchContext.sourceLabel,
+                        unratedPractice: branchContext.unratedPractice,
+                        botId: nextBotId,
+                        playerColor,
+                        playModeOverride: 'ai',
+                      });
+                    }}
+                  >
+                    {HISTORICAL_BOTS.map((bot) => (
+                      <option key={bot.id} value={bot.id}>
+                        {bot.name} ({bot.estimatedElo})
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     className="eq-btn eq-btn--coral eq-btn--sm"
@@ -2051,6 +2414,7 @@ export const ArenaSurface: React.FC = () => {
                         startFen: branchContext.startFen,
                         sourceLabel: branchContext.sourceLabel,
                         unratedPractice: branchContext.unratedPractice,
+                        botId: selectedBot.id,
                         playerColor,
                         playModeOverride: 'ai',
                       })
@@ -2067,6 +2431,64 @@ export const ArenaSurface: React.FC = () => {
               {/* Board + Player Bars + Golden Clock Pills */}
               <div className="eq-col-7">
                 <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                  {/* Active Historical Bot Dialogue Banner */}
+                  {playMode === 'ai' && (
+                    <div className="eq-bot-match-banner">
+                      <BotAvatar bot={selectedBot} size={40} decorative />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.86rem' }}>{selectedBot.name}</strong>
+                          <span className="eq-badge eq-badge--forest eq-mono" style={{ fontSize: '0.7rem' }}>
+                            {tf(user.locale, 'botsEloBadge', { elo: selectedBot.estimatedElo })}
+                          </span>
+                          {botLastFromBook && (
+                            <span className="eq-badge eq-badge--gold" style={{ fontSize: '0.7rem' }}>
+                              {t(user.locale, 'botsBookMoveBadge')}
+                            </span>
+                          )}
+                          {selectedBot.supportsBlindfold && (
+                            <button
+                              type="button"
+                              className={`eq-pill ${
+                                user.blindfoldMode && user.voiceVerbosity === 'blindfold'
+                                  ? 'eq-pill--active'
+                                  : ''
+                              }`}
+                              style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                              onClick={handleEnableBlindfoldVoice}
+                            >
+                              <EyeOff size={12} aria-hidden="true" />
+                              {user.blindfoldMode && user.voiceVerbosity === 'blindfold'
+                                ? t(user.locale, 'botsBlindfoldVoiceActive')
+                                : t(user.locale, 'botsEnableBlindfoldVoice')}
+                            </button>
+                          )}
+                        </div>
+                        <p className="eq-bot-dialogue-inline" aria-live="polite">
+                          “{botDialogue}”
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Blindfold Active Indicator */}
+                  {user.blindfoldMode && (
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-badge eq-badge--gold">
+                        <EyeOff size={13} aria-hidden="true" />
+                        {t(user.locale, 'blindfoldBoardActive')}
+                      </span>
+                      <button
+                        type="button"
+                        className="eq-btn eq-btn--ghost eq-btn--sm"
+                        onClick={() => setBlindfoldMode(false)}
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                        {t(user.locale, 'blindfoldToggleOff')}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Mobile Eval Bar */}
                   {coachEnabled && (
                     <div className="eq-board-stage-eval-mobile">
@@ -2080,25 +2502,27 @@ export const ArenaSurface: React.FC = () => {
                       topColor === playerColor
                         ? user.name
                         : playMode === 'ai'
-                          ? 'Stockfish 19'
+                          ? selectedBot.name
                           : topColor === 'w'
                             ? t(user.locale, 'white')
                             : t(user.locale, 'black')
                     }
-                    avatarText={topColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                    avatarText={
+                      topColor !== playerColor && playMode === 'ai'
+                        ? selectedBot.initials
+                        : undefined
+                    }
                     avatarColor={topColor}
                     rating={
                       topColor === playerColor
                         ? `Elo ${user.elo}`
                         : playMode === 'ai'
-                          ? botPreset.elo
+                          ? selectedBot.estimatedElo
                           : null
                     }
                     subtitle={
                       aiThinking && liveTurn === topColor
-                        ? es
-                          ? 'Pensando…'
-                          : 'Thinking…'
+                        ? t(user.locale, 'botsThinking')
                         : topColor === 'w'
                           ? t(user.locale, 'white')
                           : t(user.locale, 'black')
@@ -2126,7 +2550,10 @@ export const ArenaSurface: React.FC = () => {
                         <EvalBar score={evalScore} orientation={orientation} variant="vertical" />
                       </div>
                     )}
-                    <div style={{ flex: 1 }}>
+                    <div
+                      className={user.blindfoldMode ? 'eq-board--blindfold' : undefined}
+                      style={{ flex: 1 }}
+                    >
                       <ChessBoard
                         fen={displayedFen}
                         orientation={orientation}
@@ -2158,25 +2585,27 @@ export const ArenaSurface: React.FC = () => {
                       bottomColor === playerColor
                         ? user.name
                         : playMode === 'ai'
-                          ? 'Stockfish 19'
+                          ? selectedBot.name
                           : bottomColor === 'w'
                             ? t(user.locale, 'white')
                             : t(user.locale, 'black')
                     }
-                    avatarText={bottomColor !== playerColor && playMode === 'ai' ? 'SF' : undefined}
+                    avatarText={
+                      bottomColor !== playerColor && playMode === 'ai'
+                        ? selectedBot.initials
+                        : undefined
+                    }
                     avatarColor={bottomColor}
                     rating={
                       bottomColor === playerColor
                         ? `Elo ${user.elo}`
                         : playMode === 'ai'
-                          ? botPreset.elo
+                          ? selectedBot.estimatedElo
                           : null
                     }
                     subtitle={
                       aiThinking && liveTurn === bottomColor
-                        ? es
-                          ? 'Pensando…'
-                          : 'Thinking…'
+                        ? t(user.locale, 'botsThinking')
                         : bottomColor === 'w'
                           ? t(user.locale, 'white')
                           : t(user.locale, 'black')
@@ -2235,6 +2664,53 @@ export const ArenaSurface: React.FC = () => {
                     }}
                   >
                     {coachMsg.body}
+                  </div>
+
+                  {/* Compact Layer A Voice Coaching & Blindfold Controls */}
+                  <div className="eq-voice-controls">
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-row" style={{ gap: 6, fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                        {(user.voiceVerbosity ?? 'off') === 'off' ? (
+                          <VolumeX size={14} aria-hidden="true" />
+                        ) : (
+                          <Volume2 size={14} color="var(--text-accent)" aria-hidden="true" />
+                        )}
+                        {t(user.locale, 'voiceVerbosityLabel')}
+                      </span>
+                      <button
+                        type="button"
+                        aria-pressed={Boolean(user.blindfoldMode)}
+                        className={`eq-pill ${user.blindfoldMode ? 'eq-pill--active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                        onClick={() => setBlindfoldMode(!user.blindfoldMode)}
+                      >
+                        <EyeOff size={13} aria-hidden="true" />
+                        {user.blindfoldMode
+                          ? t(user.locale, 'blindfoldToggleOn')
+                          : t(user.locale, 'blindfoldToggleOff')}
+                      </button>
+                    </div>
+                    <div
+                      className="eq-row"
+                      style={{ gap: 6, flexWrap: 'wrap' }}
+                      role="group"
+                      aria-label={t(user.locale, 'voiceVerbosityLabel')}
+                    >
+                      {VOICE_MODES.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
+                          className={`eq-pill ${
+                            (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--active' : ''
+                          }`}
+                          style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                          onClick={() => setVoiceVerbosity(opt.value)}
+                        >
+                          {t(user.locale, opt.labelKey)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   {playMode === 'ai' && (
@@ -2335,95 +2811,184 @@ export const ArenaSurface: React.FC = () => {
         )}
 
         {/* ==================== TAB 2: PUZZLE RUSH ==================== */}
-        {activeTab === 'rush' && !rushRunning && (
-          <div
-            className="eq-card eq-card--forest"
-            style={{ maxWidth: 620, margin: '0 auto', padding: 32, textAlign: 'center' }}
-          >
-            <div className="eq-stack" style={{ alignItems: 'center' }}>
-              <div
-                style={{
-                  width: 66,
-                  height: 66,
-                  borderRadius: 20,
-                  background: 'var(--accent-coral)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  boxShadow: '0 10px 24px rgba(240, 146, 125, 0.35)',
-                }}
-              >
-                <Flame size={34} color="var(--text-on-coral)" aria-hidden="true" />
-              </div>
-              <h2 style={{ fontSize: '1.85rem' }}>{t(user.locale, 'puzzleRush')}</h2>
-              <p style={{ fontSize: '0.92rem', color: 'var(--text-on-hero-muted)', maxWidth: 420 }}>
-                {es
-                  ? 'Resuelve el máximo número de tácticas en 3 minutos con 3 vidas. La dificultad sube con cada acierto.'
-                  : 'Solve as many escalating tactical puzzles as you can in 3 minutes with 3 lives.'}
-              </p>
-              <div className="eq-row" style={{ gap: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
+        {activeTab === 'rush' && !rushRunning && (() => {
+          const rushModeLabel =
+            rushMode === '3min'
+              ? t(user.locale, 'rushMode3Min')
+              : rushMode === '5min'
+                ? t(user.locale, 'rushMode5Min')
+                : t(user.locale, 'rushModeSurvival');
+          const queueSize =
+            rushBand === 'all' ? 84 : PUZZLE_PACKS_BY_ID[rushBand].puzzles.length;
+
+          return (
+            <div
+              className="eq-card eq-card--forest"
+              style={{ maxWidth: 660, margin: '0 auto', padding: 30, textAlign: 'center' }}
+            >
+              <div className="eq-stack" style={{ alignItems: 'center' }}>
                 <div
                   style={{
-                    padding: '12px 22px',
-                    borderRadius: 18,
-                    background: 'rgba(255,255,255,0.1)',
+                    width: 66,
+                    height: 66,
+                    borderRadius: 20,
+                    background: 'var(--accent-coral)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 10px 24px rgba(240, 146, 125, 0.35)',
                   }}
                 >
+                  <Flame size={34} color="var(--text-on-coral)" aria-hidden="true" />
+                </div>
+                <h2 style={{ fontSize: '1.85rem' }}>{t(user.locale, 'puzzleRush')}</h2>
+                <p style={{ fontSize: '0.92rem', color: 'var(--text-on-hero-muted)', maxWidth: 460, margin: 0 }}>
+                  {t(user.locale, 'rushDesc')}
+                </p>
+
+                {/* Rush Mode Selector: 3 min / 5 min / Survival */}
+                <div className="eq-stack-sm" style={{ width: '100%', alignItems: 'center', gap: 8 }}>
+                  <span
+                    className="eq-display-kicker"
+                    style={{ color: 'var(--text-on-hero-muted)' }}
+                  >
+                    {t(user.locale, 'rushModeLabel')}
+                  </span>
+                  <div
+                    className="eq-row"
+                    style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}
+                    role="group"
+                    aria-label={t(user.locale, 'rushModeLabel')}
+                  >
+                    {(
+                      [
+                        { id: '3min', label: t(user.locale, 'rushMode3Min'), icon: <Clock size={14} aria-hidden="true" /> },
+                        { id: '5min', label: t(user.locale, 'rushMode5Min'), icon: <Clock size={14} aria-hidden="true" /> },
+                        { id: 'survival', label: t(user.locale, 'rushModeSurvival'), icon: <InfinityIcon size={14} aria-hidden="true" /> },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={rushMode === opt.id}
+                        className={`eq-pill ${rushMode === opt.id ? 'eq-pill--active' : ''}`}
+                        onClick={() => {
+                          setRushMode(opt.id);
+                          soundEngine.play('click');
+                        }}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {rushMode === 'survival' && (
+                    <span style={{ fontSize: '0.78rem', color: 'var(--eq-gold-400)', fontWeight: 600 }}>
+                      {t(user.locale, 'rushModeSurvivalDesc')}
+                    </span>
+                  )}
+                </div>
+
+                {/* Puzzle Band Selector */}
+                <div className="eq-stack-sm" style={{ width: '100%', alignItems: 'center', gap: 8 }}>
+                  <span
+                    className="eq-display-kicker"
+                    style={{ color: 'var(--text-on-hero-muted)' }}
+                  >
+                    {t(user.locale, 'rushBandLabel')}
+                  </span>
+                  <div
+                    className="eq-row"
+                    style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}
+                    role="group"
+                    aria-label={t(user.locale, 'rushBandLabel')}
+                  >
+                    {RUSH_BAND_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={rushBand === opt.id}
+                        className={`eq-pill ${rushBand === opt.id ? 'eq-pill--active' : ''}`}
+                        style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                        onClick={() => {
+                          setRushBand(opt.id);
+                          soundEngine.play('click');
+                        }}
+                      >
+                        {t(user.locale, opt.labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-on-hero-muted)' }}>
+                    {tf(user.locale, 'rushPackCount', { count: queueSize })}
+                  </span>
+                </div>
+
+                <div className="eq-row" style={{ gap: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
                   <div
                     style={{
-                      fontSize: '0.7rem',
-                      opacity: 0.82,
-                      textTransform: 'uppercase',
-                      fontWeight: 700,
+                      padding: '12px 22px',
+                      borderRadius: 18,
+                      background: 'rgba(255,255,255,0.1)',
                     }}
                   >
-                    {t(user.locale, 'arenaRushBest')}
+                    <div
+                      style={{
+                        fontSize: '0.7rem',
+                        opacity: 0.82,
+                        textTransform: 'uppercase',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {t(user.locale, 'arenaRushBest')}
+                    </div>
+                    <div
+                      className="eq-mono"
+                      style={{ fontSize: '1.6rem', fontWeight: 700, color: 'var(--eq-gold-400)' }}
+                    >
+                      {user.puzzleRushBest}
+                    </div>
                   </div>
                   <div
-                    className="eq-mono"
-                    style={{ fontSize: '1.6rem', fontWeight: 700, color: 'var(--eq-gold-400)' }}
+                    style={{
+                      padding: '12px 22px',
+                      borderRadius: 18,
+                      background: 'rgba(255,255,255,0.1)',
+                    }}
                   >
-                    {user.puzzleRushBest}
+                    <div
+                      style={{
+                        fontSize: '0.7rem',
+                        opacity: 0.82,
+                        textTransform: 'uppercase',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {t(user.locale, 'puzzleRatingLabel')}
+                    </div>
+                    <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700 }}>
+                      {user.puzzleRating ?? user.elo}
+                    </div>
                   </div>
                 </div>
-                <div
-                  style={{
-                    padding: '12px 22px',
-                    borderRadius: 18,
-                    background: 'rgba(255,255,255,0.1)',
-                  }}
+
+                <button
+                  id="start-puzzle-rush-btn"
+                  type="button"
+                  className="eq-btn eq-btn--coral eq-btn--lg"
+                  style={{ width: '100%', maxWidth: 300, marginTop: 6 }}
+                  onClick={startRush}
                 >
-                  <div
-                    style={{
-                      fontSize: '0.7rem',
-                      opacity: 0.82,
-                      textTransform: 'uppercase',
-                      fontWeight: 700,
-                    }}
-                  >
-                    Bonus
-                  </div>
-                  <div className="eq-mono" style={{ fontSize: '1.6rem', fontWeight: 700 }}>
-                    +20 XP
-                  </div>
-                </div>
+                  {tf(user.locale, 'rushStartMode', { mode: rushModeLabel })}{' '}
+                  <ArrowRight size={18} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                id="start-puzzle-rush-btn"
-                type="button"
-                className="eq-btn eq-btn--coral eq-btn--lg"
-                style={{ width: '100%', maxWidth: 280, marginTop: 6 }}
-                onClick={startRush}
-              >
-                {t(user.locale, 'arenaRushStart')} <ArrowRight size={18} aria-hidden="true" />
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'rush' && rushRunning && rushQueue.length > 0 && (() => {
           const curP = rushQueue[rushScore % rushQueue.length];
-          const sideToMove = new ChessRules(curP.fen).turn();
           return (
             <div className="eq-grid-12">
               <div className="eq-col-7">
@@ -2431,8 +2996,8 @@ export const ArenaSurface: React.FC = () => {
                   <div style={{ flex: 1 }}>
                     <ChessBoard
                       fen={rushFen}
-                      orientation={sideToMove}
-                      allowedColor={sideToMove}
+                      orientation={rushSideToMove}
+                      allowedColor={rushSideToMove}
                       interactive={!rushLocked}
                       boardTheme={user.boardTheme}
                       showCoordinates={user.showCoordinates}
@@ -2454,10 +3019,17 @@ export const ArenaSurface: React.FC = () => {
                       style={{
                         fontSize: '1.3rem',
                         fontWeight: 700,
-                        color: rushTime <= 20 ? 'var(--text-danger)' : 'var(--text-gold)',
+                        color:
+                          rushMode === 'survival'
+                            ? 'var(--text-accent)'
+                            : rushTime <= 20
+                              ? 'var(--text-danger)'
+                              : 'var(--text-gold)',
                       }}
                     >
-                      {formatClock(rushTime)}
+                      {rushMode === 'survival'
+                        ? '∞'
+                        : formatClock(rushTime)}
                     </div>
                   </div>
                   <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
@@ -2470,11 +3042,11 @@ export const ArenaSurface: React.FC = () => {
                     </div>
                   </div>
                   <div className="eq-card eq-card--subtle" style={{ padding: 12, textAlign: 'center' }}>
-                    <div className="eq-display-kicker">{es ? 'Vidas' : 'Lives'}</div>
+                    <div className="eq-display-kicker">{t(user.locale, 'rushLivesLabel')}</div>
                     <div
                       className="eq-row"
                       style={{ justifyContent: 'center', gap: 3, marginTop: 4 }}
-                      aria-label={es ? `${rushLives} de 3 vidas` : `${rushLives} of 3 lives`}
+                      aria-label={tf(user.locale, 'rushLivesAria', { lives: rushLives })}
                     >
                       {[0, 1, 2].map((i) => (
                         <Heart
@@ -2497,34 +3069,30 @@ export const ArenaSurface: React.FC = () => {
                 >
                   <div className="eq-row-between" style={{ marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <span className="eq-badge eq-badge--coral">
-                      {sideToMove === 'w'
-                        ? es
-                          ? 'Juegan blancas'
-                          : 'White to move'
-                        : es
-                          ? 'Juegan negras'
-                          : 'Black to move'}
+                      {rushSideToMove === 'w'
+                        ? t(user.locale, 'rushWhiteToMove')
+                        : t(user.locale, 'rushBlackToMove')}
                     </span>
                     <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <span className="eq-badge eq-badge--forest eq-mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
                         {t(user.locale, 'puzzleRatingLabel')}: {user.puzzleRating ?? user.elo}
                       </span>
                       <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                        Elo {curP.elo}
+                        {tf(user.locale, 'botsEloBadge', { elo: curP.rating })}
                       </span>
                     </div>
                   </div>
                   <h2 style={{ fontWeight: 700, fontSize: '0.96rem' }}>
-                    {es ? 'Encuentra la combinación ganadora' : 'Spot the winning tactic'}
+                    {t(user.locale, 'rushFindTactic')}
                   </h2>
                 </div>
 
                 <button
                   type="button"
                   className="eq-btn eq-btn--outline eq-btn--full"
-                  onClick={() => endRush(es ? 'Sesión finalizada' : 'Session ended', rushScore)}
+                  onClick={() => endRush(t(user.locale, 'rushSessionEnded'), rushScore)}
                 >
-                  {es ? 'Terminar sprint' : 'Finish sprint'}
+                  {t(user.locale, 'rushFinishSprint')}
                 </button>
               </div>
             </div>
@@ -2533,69 +3101,98 @@ export const ArenaSurface: React.FC = () => {
 
         {/* ==================== TAB 3: STOCKFISH 19 ANALYSIS LAB ==================== */}
         {activeTab === 'analysis' && (
-          <div className="eq-grid-12">
-            <div className="eq-col-7">
-              <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
-                {detectedLabOpening && (
-                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <span className="eq-badge eq-badge--forest">
-                      <BookOpen size={13} aria-hidden="true" />
-                      <span>
-                        {t(user.locale, 'arenaReviewOpeningLabel')}:{' '}
-                        <strong className="eq-mono">{detectedLabOpening.eco}</strong>{' '}
-                        {user.locale === 'es'
-                          ? detectedLabOpening.nameEs
-                          : detectedLabOpening.name}
+          <div className="eq-stack-lg">
+            <div className="eq-grid-12">
+              <div className="eq-col-7">
+                <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                  {detectedLabOpening && (
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-badge eq-badge--forest">
+                        <BookOpen size={13} aria-hidden="true" />
+                        <span>
+                          {t(user.locale, 'arenaReviewOpeningLabel')}:{' '}
+                          <strong className="eq-mono">{detectedLabOpening.eco}</strong>{' '}
+                          {user.locale === 'es'
+                            ? detectedLabOpening.nameEs
+                            : detectedLabOpening.name}
+                        </span>
                       </span>
-                    </span>
-                  </div>
-                )}
+                    </div>
+                  )}
 
-                <div className="eq-board-stage-eval-mobile">
-                  <EvalBar
-                    score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
-                    orientation={labOrientation}
-                    variant="horizontal"
-                  />
-                </div>
-                <div className="eq-board-stage">
-                  <div className="eq-board-stage-eval-desktop">
+                  {user.blindfoldMode && (
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-badge eq-badge--gold">
+                        <EyeOff size={13} aria-hidden="true" />
+                        {t(user.locale, 'blindfoldBoardActive')}
+                      </span>
+                      <button
+                        type="button"
+                        className="eq-btn eq-btn--ghost eq-btn--sm"
+                        onClick={() => setBlindfoldMode(false)}
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                        {t(user.locale, 'blindfoldToggleOff')}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="eq-board-stage-eval-mobile">
                     <EvalBar
                       score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
                       orientation={labOrientation}
-                      variant="vertical"
+                      variant="horizontal"
                     />
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <ChessBoard
-                      fen={labFen}
-                      orientation={labOrientation}
-                      allowedColor="both"
-                      interactive
-                      boardTheme={user.boardTheme}
-                      showCoordinates={user.showCoordinates}
-                      lastMove={labSelectedLastMove}
-                      arrows={labBestArrow}
-                      badge={labSelectedBadge}
+                  <div className="eq-board-stage">
+                    <div className="eq-board-stage-eval-desktop">
+                      <EvalBar
+                        score={labLines[0]?.score ?? { type: 'cp', value: 0 }}
+                        orientation={labOrientation}
+                        variant="vertical"
+                      />
+                    </div>
+                    <div
+                      className={user.blindfoldMode ? 'eq-board--blindfold' : undefined}
+                      style={{ flex: 1 }}
+                    >
+                      <ChessBoard
+                        fen={labFen}
+                        orientation={labOrientation}
+                        allowedColor="both"
+                        interactive
+                        boardTheme={user.boardTheme}
+                        showCoordinates={user.showCoordinates}
+                        lastMove={labSelectedLastMove}
+                        arrows={labBestArrow}
+                        badge={labSelectedBadge}
+                        locale={user.locale}
+                        onMove={handleLabMove}
+                      />
+                    </div>
+                  </div>
+
+                  {labEvalGraphPoints.length > 0 && (
+                    <EvalGraph
+                      points={labEvalGraphPoints}
+                      activePly={labPly}
                       locale={user.locale}
-                      onMove={handleLabMove}
+                      onSelectPly={selectLabPly}
                     />
-                  </div>
+                  )}
                 </div>
-
-                {labEvalGraphPoints.length > 0 && (
-                  <EvalGraph
-                    points={labEvalGraphPoints}
-                    activePly={labPly}
-                    locale={user.locale}
-                    onSelectPly={selectLabPly}
-                  />
-                )}
               </div>
-            </div>
 
-            <div className="eq-col-5 eq-stack">
-              {/* Full-Game CAPS Review Panel */}
+              <div className="eq-col-5 eq-stack">
+                {/* Syzygy 7-Piece Tablebase Card (auto-hidden when > 7 pieces) */}
+                <SyzygyTablebaseCard
+                  fen={labFen}
+                  locale={user.locale}
+                  isOnline={pwa.isOnline}
+                  onPlayMove={handleLabUciMove}
+                />
+
+                {/* Full-Game CAPS Review Panel */}
               <div className="eq-caps-summary">
                 <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
                   <div>
@@ -2926,6 +3523,53 @@ export const ArenaSurface: React.FC = () => {
                     <RotateCcw size={14} aria-hidden="true" /> {es ? 'Inicio' : 'Reset'}
                   </button>
                 </div>
+
+                {/* Compact Voice & Blindfold Toggles for Analysis Lab */}
+                <div className="eq-voice-controls">
+                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <span className="eq-row" style={{ gap: 6, fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                      {(user.voiceVerbosity ?? 'off') === 'off' ? (
+                        <VolumeX size={14} aria-hidden="true" />
+                      ) : (
+                        <Volume2 size={14} color="var(--text-accent)" aria-hidden="true" />
+                      )}
+                      {t(user.locale, 'voiceVerbosityLabel')}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(user.blindfoldMode)}
+                      className={`eq-pill ${user.blindfoldMode ? 'eq-pill--active' : ''}`}
+                      style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                      onClick={() => setBlindfoldMode(!user.blindfoldMode)}
+                    >
+                      <EyeOff size={13} aria-hidden="true" />
+                      {user.blindfoldMode
+                        ? t(user.locale, 'blindfoldToggleOn')
+                        : t(user.locale, 'blindfoldToggleOff')}
+                    </button>
+                  </div>
+                  <div
+                    className="eq-row"
+                    style={{ gap: 6, flexWrap: 'wrap' }}
+                    role="group"
+                    aria-label={t(user.locale, 'voiceVerbosityLabel')}
+                  >
+                    {VOICE_MODES.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
+                        className={`eq-pill ${
+                          (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--active' : ''
+                        }`}
+                        style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                        onClick={() => setVoiceVerbosity(opt.value)}
+                      >
+                        {t(user.locale, opt.labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <MoveHistoryPanel
@@ -2941,6 +3585,49 @@ export const ArenaSurface: React.FC = () => {
                 onCopyFen={() => copyText(labFen, 'FEN')}
                 onBranchFromPly={handleBranchFromLab}
               />
+              </div>
+            </div>
+
+            {/* Collapsible Game & Study Browser (Lichess + Master Classics + .pgn Import) */}
+            <div className="eq-card eq-stack">
+              <div className="eq-row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="eq-row" style={{ gap: 8 }}>
+                    <Globe size={17} color="var(--text-accent)" aria-hidden="true" />
+                    <h2 style={{ fontSize: '1.1rem', margin: 0 }}>{t(user.locale, 'browserTitle')}</h2>
+                  </div>
+                  <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    {t(user.locale, 'browserSubtitle')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--outline eq-btn--sm"
+                  aria-expanded={labBrowserOpen}
+                  onClick={() => setLabBrowserOpen((open) => !open)}
+                >
+                  {labBrowserOpen ? (
+                    <>
+                      <ChevronUp size={15} aria-hidden="true" />
+                      {t(user.locale, 'browserToggleHide')}
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown size={15} aria-hidden="true" />
+                      {t(user.locale, 'browserToggleShow')}
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {labBrowserOpen && (
+                <LichessGameBrowser
+                  locale={user.locale}
+                  isOnline={pwa.isOnline}
+                  onLoadGame={handleLoadStudyGame}
+                  onBranchGame={handleBranchStudyGame}
+                />
+              )}
             </div>
           </div>
         )}

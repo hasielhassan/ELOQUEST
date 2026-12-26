@@ -11,16 +11,20 @@ import type {
   PieceColor,
   SrsCard,
   UserState,
+  VoiceVerbosity,
 } from './types';
 
 export const STORAGE_KEY = 'eloquest_pro_state_v2';
 export const MAX_BACKUP_BYTES = 1024 * 1024; // 1 MB
 const CURRENT_VERSION = 2;
+const DEFAULT_BOT_ID = 'alan-turing';
+const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_LOCALES: readonly Locale[] = ['en', 'es'];
 const ALLOWED_APP_THEMES: readonly AppTheme[] = ['light', 'dark', 'system'];
 const ALLOWED_BOARD_THEMES: readonly BoardThemeId[] = ['forest', 'walnut', 'slate', 'obsidian'];
+const ALLOWED_VOICE_VERBOSITIES: readonly VoiceVerbosity[] = ['off', 'moves', 'coach', 'blindfold'];
 const ALLOWED_METHODOLOGIES: readonly MethodologyId[] = [
   'tactical',
   'traps',
@@ -212,6 +216,16 @@ function sanitizeGameArchive(val: unknown): GameRecord[] {
   return out;
 }
 
+function sanitizeBotId(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const cleaned = val.trim().toLowerCase();
+  return BOT_ID_RE.test(cleaned) ? cleaned : fallback;
+}
+
+function sanitizeVoiceRate(val: unknown, fallback = 1.0): number {
+  return Math.round(clampNum(val, 0.75, 1.5, fallback) * 100) / 100;
+}
+
 export function createDefaultState(): UserState {
   const today = getTodayDateKey();
   return {
@@ -224,6 +238,10 @@ export function createDefaultState(): UserState {
     soundEnabled: true,
     showCoordinates: true,
     premoveEnabled: true,
+    voiceVerbosity: 'off',
+    voiceRate: 1.0,
+    blindfoldMode: false,
+    selectedBotId: DEFAULT_BOT_ID,
     elo: 800,
     ratingDeviation: 240,
     puzzleRd: 150,
@@ -301,6 +319,17 @@ export function loadUserState(): UserState {
       ...defaults,
       ...parsed,
       version: CURRENT_VERSION,
+      voiceVerbosity: sanitizeEnum(
+        parsed.voiceVerbosity,
+        ALLOWED_VOICE_VERBOSITIES,
+        defaults.voiceVerbosity ?? 'off',
+      ),
+      voiceRate: sanitizeVoiceRate(parsed.voiceRate, defaults.voiceRate ?? 1.0),
+      blindfoldMode:
+        typeof parsed.blindfoldMode === 'boolean'
+          ? parsed.blindfoldMode
+          : Boolean(defaults.blindfoldMode),
+      selectedBotId: sanitizeBotId(parsed.selectedBotId, defaults.selectedBotId ?? DEFAULT_BOT_ID),
       ratingDeviation: inferredRd,
       streak: streakState.streak,
       lastActiveDate: streakState.lastActiveDate,
@@ -404,6 +433,20 @@ export function parseImportedStateJson(raw: string): UserState | null {
         typeof candidate.premoveEnabled === 'boolean'
           ? candidate.premoveEnabled
           : defaults.premoveEnabled,
+      voiceVerbosity: sanitizeEnum(
+        candidate.voiceVerbosity,
+        ALLOWED_VOICE_VERBOSITIES,
+        defaults.voiceVerbosity ?? 'off',
+      ),
+      voiceRate: sanitizeVoiceRate(candidate.voiceRate, defaults.voiceRate ?? 1.0),
+      blindfoldMode:
+        typeof candidate.blindfoldMode === 'boolean'
+          ? candidate.blindfoldMode
+          : Boolean(defaults.blindfoldMode),
+      selectedBotId: sanitizeBotId(
+        candidate.selectedBotId,
+        defaults.selectedBotId ?? DEFAULT_BOT_ID,
+      ),
       elo,
       ratingDeviation: clampInt(candidate.ratingDeviation, 45, 350, defaults.ratingDeviation),
       puzzleRd: clampInt(candidate.puzzleRd, 45, 350, defaults.puzzleRd ?? 150),

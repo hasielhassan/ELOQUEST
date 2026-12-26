@@ -5,6 +5,7 @@ import {
   Cloud,
   Cpu,
   Download,
+  EyeOff,
   FileText,
   Globe,
   Microscope,
@@ -16,17 +17,30 @@ import {
   Trash2,
   Trophy,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import { CloudIdentityCard } from '../components/CloudIdentityCard';
 import { EloChart } from '../components/EloChart';
 import { LegalModal, type LegalTab } from '../components/LegalModal';
 import { RadarChart } from '../components/RadarChart';
 import {
+  DEFAULT_VOICE_RATE,
+  VOICE_RATE_MAX,
+  VOICE_RATE_MIN,
+  webSpeechEngine,
+} from '../core/audio/WebSpeechEngine';
+import {
   cloudService,
   type CloudLeaderboardEntry,
 } from '../core/cloud/CloudService';
-import { t, type TranslationKey } from '../core/i18n/translations';
-import type { AppTheme, BoardThemeId, GameRecord, Locale } from '../core/storage/types';
+import { t, tf, type TranslationKey } from '../core/i18n/translations';
+import type {
+  AppTheme,
+  BoardThemeId,
+  GameRecord,
+  Locale,
+  VoiceVerbosity,
+} from '../core/storage/types';
 import {
   getPlayerTier,
   isProvisionalRating,
@@ -71,6 +85,9 @@ export const ProfileSurface: React.FC = () => {
     setBoardTheme,
     setLocale,
     toggleSound,
+    setVoiceVerbosity,
+    setVoiceRate,
+    setBlindfoldMode,
     updateUser,
     resetOnboarding,
     resetAllData,
@@ -79,6 +96,16 @@ export const ProfileSurface: React.FC = () => {
     triggerPwaInstall,
     pushToast,
   } = useApp();
+
+  const voiceVerbosityOptions: Array<{ value: VoiceVerbosity; labelKey: TranslationKey }> = [
+    { value: 'off', labelKey: 'voiceOff' },
+    { value: 'moves', labelKey: 'voiceMoves' },
+    { value: 'coach', labelKey: 'voiceCoach' },
+    { value: 'blindfold', labelKey: 'voiceBlindfold' },
+  ];
+  const currentVoiceVerbosity: VoiceVerbosity = user.voiceVerbosity ?? 'off';
+  const currentVoiceRate = user.voiceRate ?? DEFAULT_VOICE_RATE;
+  const speechSupported = webSpeechEngine.isSupported();
 
   const es = user.locale === 'es';
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -1027,6 +1054,117 @@ export const ProfileSurface: React.FC = () => {
                   {t(user.locale, 'installApp')}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+
+        {/* Voice Coaching & Blindfold Mode Settings */}
+        <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 12 }}>
+          <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="eq-row" style={{ gap: 8 }}>
+              <Volume2 size={16} color="var(--text-accent)" aria-hidden="true" />
+              <div className="eq-display-kicker">{t(user.locale, 'voiceSectionTitle')}</div>
+            </div>
+            {speechSupported && (
+              <button
+                type="button"
+                className="eq-btn eq-btn--outline eq-btn--sm"
+                onClick={() => {
+                  webSpeechEngine.unlock();
+                  void webSpeechEngine.speak(t(user.locale, 'voiceTestPhrase'), {
+                    locale: user.locale,
+                    rate: currentVoiceRate,
+                    force: true,
+                    category: 'ui',
+                  });
+                }}
+              >
+                <Volume2 size={14} aria-hidden="true" />
+                {t(user.locale, 'voiceTestBtn')}
+              </button>
+            )}
+          </div>
+
+          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            {t(user.locale, 'voiceSectionDesc')}
+          </p>
+
+          {!speechSupported && (
+            <div
+              role="status"
+              className="eq-card"
+              style={{
+                padding: 10,
+                fontSize: '0.8rem',
+                background: 'var(--bg-warning-subtle)',
+                color: 'var(--text-warning)',
+              }}
+            >
+              {t(user.locale, 'voiceUnsupportedNote')}
+            </div>
+          )}
+
+          <div className="eq-stack-sm" style={{ gap: 6 }}>
+            <span className="eq-display-kicker">{t(user.locale, 'voiceVerbosityLabel')}</span>
+            <div
+              className="eq-row"
+              style={{ gap: 8, flexWrap: 'wrap' }}
+              role="group"
+              aria-label={t(user.locale, 'voiceVerbosityLabel')}
+            >
+              {voiceVerbosityOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={currentVoiceVerbosity === opt.value}
+                  className={`eq-pill ${currentVoiceVerbosity === opt.value ? 'eq-pill--active' : ''}`}
+                  onClick={() => setVoiceVerbosity(opt.value)}
+                >
+                  {t(user.locale, opt.labelKey)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="eq-grid-2" style={{ alignItems: 'center' }}>
+            <div className="eq-stack-sm" style={{ gap: 6 }}>
+              <div className="eq-row-between" style={{ fontSize: '0.82rem' }}>
+                <label htmlFor="profile-voice-rate-slider" style={{ fontWeight: 600 }}>
+                  {t(user.locale, 'voiceRateLabel')}
+                </label>
+                <span className="eq-mono" style={{ fontWeight: 700, color: 'var(--text-accent)' }}>
+                  {tf(user.locale, 'voiceRateValue', { rate: currentVoiceRate.toFixed(2) })}
+                </span>
+              </div>
+              <input
+                id="profile-voice-rate-slider"
+                type="range"
+                min={VOICE_RATE_MIN}
+                max={VOICE_RATE_MAX}
+                step={0.05}
+                value={currentVoiceRate}
+                onChange={(e) => setVoiceRate(Number.parseFloat(e.target.value))}
+                style={{ width: '100%', accentColor: 'var(--accent-primary)' }}
+              />
+            </div>
+
+            <div className="eq-stack-sm" style={{ gap: 4 }}>
+              <label className="eq-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={Boolean(user.blindfoldMode)}
+                  onChange={(e) => setBlindfoldMode(e.target.checked)}
+                />
+                <span className="eq-switch-track" aria-hidden="true" />
+                <span className="eq-row" style={{ gap: 6 }}>
+                  <EyeOff size={15} aria-hidden="true" />
+                  <span>{t(user.locale, 'blindfoldModeLabel')}</span>
+                </span>
+              </label>
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                {t(user.locale, 'blindfoldModeDesc')}
+              </span>
             </div>
           </div>
         </div>
