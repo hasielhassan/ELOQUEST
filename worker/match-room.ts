@@ -13,11 +13,13 @@ import { DurableObject } from 'cloudflare:workers';
 import { ChessRules, STARTING_FEN } from '../src/core/chess/ChessRules';
 import type { PieceColor, PromotionPiece } from '../src/core/storage/types';
 import {
-  calculateEloDelta,
-  updateRatingDeviationAfterGame,
-} from '../src/core/training/RatingEngine';
+  DEFAULT_GLICKO2_VOLATILITY,
+  updateSingleMatchGlicko2,
+} from '../src/core/training/Glicko2';
 import { generateRandomBase64Url, timingSafeEqualStrings } from './crypto';
 import { sanitizeDisplayName } from './validation';
+
+export type MatchVariant = 'standard' | 'chess960';
 
 export interface SeatInfo {
   seatToken: string;
@@ -30,6 +32,33 @@ export interface SeatInfo {
   pvpGames: number;
   connected: boolean;
   disconnectedAt?: number | null;
+}
+
+export interface PreAssignedSeatInput {
+  authenticated: boolean;
+  playerId: string | null;
+  displayName: string;
+  tag: string | null;
+  pvpElo: number;
+  pvpRd: number;
+  pvpGames?: number;
+}
+
+export interface InitializeRoomParams {
+  roomCode: string;
+  timeControlLabel: string;
+  baseSeconds: number;
+  incrementSeconds: number;
+  hostColorPref: 'w' | 'b' | 'random';
+  rated: boolean;
+  creatorDisplayName: string;
+  creatorTag: string | null;
+  variant?: MatchVariant;
+  initialFen?: string;
+  preAssignedSeats?: {
+    w: PreAssignedSeatInput;
+    b: PreAssignedSeatInput;
+  };
 }
 
 export interface OnlineMoveEntry {
@@ -55,6 +84,8 @@ export interface RoomState {
   baseSeconds: number;
   incrementSeconds: number;
   hostColorPref: 'w' | 'b' | 'random';
+  variant?: MatchVariant;
+  initialFen?: string;
   ratedRequested: boolean;
   ratedActive: boolean;
   status: 'waiting' | 'active' | 'finished';
@@ -101,6 +132,8 @@ export interface RoomInfoDto {
   timeControlLabel: string;
   baseSeconds: number;
   incrementSeconds: number;
+  variant: MatchVariant;
+  initialFen: string;
   ratedRequested: boolean;
   ratedActive: boolean;
   white: PublicSeatView | null;
@@ -109,8 +142,13 @@ export interface RoomInfoDto {
 }
 
 export type InitializeRoomResult =
-  | { created: true; room: RoomInfoDto }
-  | { created: false; alreadyExists: true };
+  | {
+      created: true;
+      room: RoomInfoDto;
+      whiteSeatToken?: string;
+      blackSeatToken?: string;
+    }
+  | { created: false; alreadyExists?: true; error?: string };
 
 interface VerifiedCallerIdentity {
   authenticated: boolean;
@@ -167,6 +205,51 @@ const WS_RATE_LIMIT_MAX_MESSAGES = 35;
 const MIN_RATED_PLIES = 8;
 const MAX_RATED_GAMES_PER_PAIR_24H = 3;
 const PAIR_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const PVP_GLICKO_BOUNDS = {
+  minRating: 400,
+  maxRating: 2800,
+  minRd: 45,
+  maxRd: 350,
+  minVolatility: 0.03,
+  maxVolatility: 0.15,
+};
+
+type SpeedPoolColumn = 'bullet_elo' | 'blitz_elo' | 'rapid_elo';
+
+interface PlayerRatingRow {
+  pvp_elo: number;
+  pvp_rd: number;
+  pvp_vol?: number | null;
+  pvp_games: number;
+  color_balance?: number | null;
+  bullet_elo?: number | null;
+  blitz_elo?: number | null;
+  rapid_elo?: number | null;
+}
+
+function getSpeedPoolColumn(baseSeconds: number): SpeedPoolColumn {
+  if (baseSeconds > 0 && baseSeconds < 180) return 'bullet_elo';
+  if (baseSeconds >= 180 && baseSeconds < 600) return 'blitz_elo';
+  return 'rapid_elo';
+}
+
+function validateInitialFen(
+  initialFen?: string,
+): { ok: true; fen: string; turn: PieceColor } | { ok: false; error: string } {
+  if (!initialFen || !initialFen.trim()) {
+    return { ok: true, fen: STARTING_FEN, turn: 'w' };
+  }
+  const trimmed = initialFen.trim();
+  if (trimmed.length > 128) {
+    return { ok: false, error: 'Initial FEN exceeds maximum length.' };
+  }
+  const validator = new ChessRules();
+  if (!validator.loadFen(trimmed)) {
+    return { ok: false, error: 'Invalid initial FEN.' };
+  }
+  return { ok: true, fen: validator.fen(), turn: validator.turn() };
+}
 
 export class MatchRoom extends DurableObject<Env> {
   private readonly rateLimits = new Map<string, { count: number; windowStartMs: number }>();
@@ -284,8 +367,19 @@ export class MatchRoom extends DurableObject<Env> {
     }
 
     // Start the match as soon as both seats are occupied
-    if (state.seats.w && state.seats.b && state.status === 'waiting') {
-      const nowMs = Date.now();
+    this.maybeActivateMatch(state, Date.now());
+
+    return { role: assignedRole, seatToken: assignedToken };
+  }
+
+  private maybeActivateMatch(state: RoomState, nowMs = Date.now()): void {
+    if (
+      state.status === 'waiting' &&
+      state.seats.w &&
+      state.seats.b &&
+      state.seats.w.connected &&
+      state.seats.b.connected
+    ) {
       state.status = 'active';
       state.startedAt = nowMs;
       state.turnStartedAt = nowMs;
@@ -299,8 +393,6 @@ export class MatchRoom extends DurableObject<Env> {
           state.seats.w.playerId !== state.seats.b.playerId,
       );
     }
-
-    return { role: assignedRole, seatToken: assignedToken };
   }
 
   private toPublicSeat(seat: SeatInfo | null): PublicSeatView | null {
@@ -436,6 +528,8 @@ export class MatchRoom extends DurableObject<Env> {
         timeControlLabel: state.timeControlLabel,
         baseSeconds: state.baseSeconds,
         incrementSeconds: state.incrementSeconds,
+        variant: state.variant ?? 'standard',
+        initialFen: state.initialFen ?? STARTING_FEN,
         ratedRequested: state.ratedRequested,
         ratedActive: state.ratedActive,
         fen: state.fen,
@@ -567,73 +661,143 @@ export class MatchRoom extends DurableObject<Env> {
             result === 'white' ? 'win' : result === 'draw' ? 'draw' : 'loss';
           const blackRes: 'win' | 'draw' | 'loss' =
             result === 'black' ? 'win' : result === 'draw' ? 'draw' : 'loss';
+          const whiteScore = result === 'white' ? 1 : result === 'draw' ? 0.5 : 0;
+          const blackScore = result === 'black' ? 1 : result === 'draw' ? 0.5 : 0;
 
           const whiteRow = await this.env.DB.prepare(
-            'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+            `SELECT pvp_elo, pvp_rd, pvp_vol, pvp_games, color_balance, bullet_elo, blitz_elo, rapid_elo
+             FROM players WHERE id = ? LIMIT 1`,
           )
             .bind(white.playerId)
-            .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+            .first<PlayerRatingRow>();
           const blackRow = await this.env.DB.prepare(
-            'SELECT pvp_elo, pvp_rd, pvp_games FROM players WHERE id = ? LIMIT 1',
+            `SELECT pvp_elo, pvp_rd, pvp_vol, pvp_games, color_balance, bullet_elo, blitz_elo, rapid_elo
+             FROM players WHERE id = ? LIMIT 1`,
           )
             .bind(black.playerId)
-            .first<{ pvp_elo: number; pvp_rd: number; pvp_games: number }>();
+            .first<PlayerRatingRow>();
 
           if (whiteRow && blackRow) {
-            const whiteDelta = calculateEloDelta(
-              whiteRow.pvp_elo,
-              blackRow.pvp_elo,
-              whiteRes,
-              whiteRow.pvp_games,
-              whiteRow.pvp_rd,
+            const whiteVol =
+              typeof whiteRow.pvp_vol === 'number' &&
+              Number.isFinite(whiteRow.pvp_vol) &&
+              whiteRow.pvp_vol > 0
+                ? whiteRow.pvp_vol
+                : DEFAULT_GLICKO2_VOLATILITY;
+            const blackVol =
+              typeof blackRow.pvp_vol === 'number' &&
+              Number.isFinite(blackRow.pvp_vol) &&
+              blackRow.pvp_vol > 0
+                ? blackRow.pvp_vol
+                : DEFAULT_GLICKO2_VOLATILITY;
+
+            const whiteNext = updateSingleMatchGlicko2(
+              { rating: whiteRow.pvp_elo, rd: whiteRow.pvp_rd, volatility: whiteVol },
+              { rating: blackRow.pvp_elo, rd: blackRow.pvp_rd },
+              whiteScore,
+              PVP_GLICKO_BOUNDS,
             );
-            const blackDelta = calculateEloDelta(
-              blackRow.pvp_elo,
-              whiteRow.pvp_elo,
-              blackRes,
-              blackRow.pvp_games,
-              blackRow.pvp_rd,
+            const blackNext = updateSingleMatchGlicko2(
+              { rating: blackRow.pvp_elo, rd: blackRow.pvp_rd, volatility: blackVol },
+              { rating: whiteRow.pvp_elo, rd: whiteRow.pvp_rd },
+              blackScore,
+              PVP_GLICKO_BOUNDS,
             );
 
-            const whiteNewElo = Math.max(400, Math.min(2800, whiteRow.pvp_elo + whiteDelta));
-            const blackNewElo = Math.max(400, Math.min(2800, blackRow.pvp_elo + blackDelta));
-            const whiteNewRd = updateRatingDeviationAfterGame(whiteRow.pvp_rd);
-            const blackNewRd = updateRatingDeviationAfterGame(blackRow.pvp_rd);
+            const whiteNewElo = Math.round(whiteNext.rating);
+            const blackNewElo = Math.round(blackNext.rating);
+            const whiteNewRd = Math.round(whiteNext.rd);
+            const blackNewRd = Math.round(blackNext.rd);
+            const whiteNewVol = Number(whiteNext.volatility.toFixed(6));
+            const blackNewVol = Number(blackNext.volatility.toFixed(6));
+            const whiteDelta = whiteNewElo - whiteRow.pvp_elo;
+            const blackDelta = blackNewElo - blackRow.pvp_elo;
+
+            const poolCol = getSpeedPoolColumn(state.baseSeconds);
+            const whitePoolBefore =
+              typeof whiteRow[poolCol] === 'number' && Number.isFinite(whiteRow[poolCol])
+                ? whiteRow[poolCol]
+                : 1200;
+            const blackPoolBefore =
+              typeof blackRow[poolCol] === 'number' && Number.isFinite(blackRow[poolCol])
+                ? blackRow[poolCol]
+                : 1200;
+
+            const whitePoolNext = updateSingleMatchGlicko2(
+              { rating: whitePoolBefore, rd: whiteRow.pvp_rd, volatility: whiteVol },
+              { rating: blackPoolBefore, rd: blackRow.pvp_rd },
+              whiteScore,
+              PVP_GLICKO_BOUNDS,
+            );
+            const blackPoolNext = updateSingleMatchGlicko2(
+              { rating: blackPoolBefore, rd: blackRow.pvp_rd, volatility: blackVol },
+              { rating: whitePoolBefore, rd: whiteRow.pvp_rd },
+              blackScore,
+              PVP_GLICKO_BOUNDS,
+            );
+            const whitePoolAfter = Math.round(whitePoolNext.rating);
+            const blackPoolAfter = Math.round(blackPoolNext.rating);
+
+            const updatePlayerSql =
+              poolCol === 'bullet_elo'
+                ? `UPDATE players SET
+                    pvp_elo = ?,
+                    pvp_rd = ?,
+                    pvp_vol = ?,
+                    bullet_elo = ?,
+                    color_balance = COALESCE(color_balance, 0) + ?,
+                    pvp_games = pvp_games + 1,
+                    pvp_wins = pvp_wins + ?,
+                    pvp_draws = pvp_draws + ?,
+                    pvp_losses = pvp_losses + ?,
+                    last_active_at = ?
+                  WHERE id = ?`
+                : poolCol === 'blitz_elo'
+                  ? `UPDATE players SET
+                      pvp_elo = ?,
+                      pvp_rd = ?,
+                      pvp_vol = ?,
+                      blitz_elo = ?,
+                      color_balance = COALESCE(color_balance, 0) + ?,
+                      pvp_games = pvp_games + 1,
+                      pvp_wins = pvp_wins + ?,
+                      pvp_draws = pvp_draws + ?,
+                      pvp_losses = pvp_losses + ?,
+                      last_active_at = ?
+                    WHERE id = ?`
+                  : `UPDATE players SET
+                      pvp_elo = ?,
+                      pvp_rd = ?,
+                      pvp_vol = ?,
+                      rapid_elo = ?,
+                      color_balance = COALESCE(color_balance, 0) + ?,
+                      pvp_games = pvp_games + 1,
+                      pvp_wins = pvp_wins + ?,
+                      pvp_draws = pvp_draws + ?,
+                      pvp_losses = pvp_losses + ?,
+                      last_active_at = ?
+                    WHERE id = ?`;
 
             const matchId = crypto.randomUUID();
             await this.env.DB.batch([
-              this.env.DB.prepare(
-                `UPDATE players SET
-                  pvp_elo = ?,
-                  pvp_rd = ?,
-                  pvp_games = pvp_games + 1,
-                  pvp_wins = pvp_wins + ?,
-                  pvp_draws = pvp_draws + ?,
-                  pvp_losses = pvp_losses + ?,
-                  last_active_at = ?
-                WHERE id = ?`,
-              ).bind(
+              this.env.DB.prepare(updatePlayerSql).bind(
                 whiteNewElo,
                 whiteNewRd,
+                whiteNewVol,
+                whitePoolAfter,
+                1,
                 whiteRes === 'win' ? 1 : 0,
                 whiteRes === 'draw' ? 1 : 0,
                 whiteRes === 'loss' ? 1 : 0,
                 nowMs,
                 white.playerId,
               ),
-              this.env.DB.prepare(
-                `UPDATE players SET
-                  pvp_elo = ?,
-                  pvp_rd = ?,
-                  pvp_games = pvp_games + 1,
-                  pvp_wins = pvp_wins + ?,
-                  pvp_draws = pvp_draws + ?,
-                  pvp_losses = pvp_losses + ?,
-                  last_active_at = ?
-                WHERE id = ?`,
-              ).bind(
+              this.env.DB.prepare(updatePlayerSql).bind(
                 blackNewElo,
                 blackNewRd,
+                blackNewVol,
+                blackPoolAfter,
+                -1,
                 blackRes === 'win' ? 1 : 0,
                 blackRes === 'draw' ? 1 : 0,
                 blackRes === 'loss' ? 1 : 0,
@@ -697,16 +861,7 @@ export class MatchRoom extends DurableObject<Env> {
   }
 
   /** RPC: Initializes a fresh multiplayer room, rejecting collisions with active/waiting rooms. */
-  async initializeRoom(params: {
-    roomCode: string;
-    timeControlLabel: string;
-    baseSeconds: number;
-    incrementSeconds: number;
-    hostColorPref: 'w' | 'b' | 'random';
-    rated: boolean;
-    creatorDisplayName: string;
-    creatorTag: string | null;
-  }): Promise<InitializeRoomResult> {
+  async initializeRoom(params: InitializeRoomParams): Promise<InitializeRoomResult> {
     const existing = this.loadState();
     if (
       existing &&
@@ -715,16 +870,56 @@ export class MatchRoom extends DurableObject<Env> {
       return { created: false, alreadyExists: true };
     }
 
+    const variant: MatchVariant = params.variant === 'chess960' ? 'chess960' : 'standard';
+    const fenCheck = validateInitialFen(params.initialFen);
+    if (!fenCheck.ok) {
+      return { created: false, error: fenCheck.error };
+    }
+
     this.ensureSchema();
 
     const nowMs = Date.now();
     const baseMs = params.baseSeconds * 1000;
+
+    let preWhiteSeat: SeatInfo | null = null;
+    let preBlackSeat: SeatInfo | null = null;
+    if (params.preAssignedSeats) {
+      const wIn = params.preAssignedSeats.w;
+      const bIn = params.preAssignedSeats.b;
+      preWhiteSeat = {
+        seatToken: generateRandomBase64Url(18),
+        authenticated: Boolean(wIn.authenticated),
+        playerId: wIn.authenticated ? wIn.playerId : null,
+        displayName: sanitizeDisplayName(wIn.displayName),
+        tag: wIn.authenticated ? wIn.tag : null,
+        pvpElo: Number.isFinite(wIn.pvpElo) ? Math.round(wIn.pvpElo) : 1200,
+        pvpRd: Number.isFinite(wIn.pvpRd) ? Math.round(wIn.pvpRd) : 240,
+        pvpGames: Number.isFinite(wIn.pvpGames) ? Math.max(0, Math.round(wIn.pvpGames ?? 0)) : 0,
+        connected: false,
+        disconnectedAt: null,
+      };
+      preBlackSeat = {
+        seatToken: generateRandomBase64Url(18),
+        authenticated: Boolean(bIn.authenticated),
+        playerId: bIn.authenticated ? bIn.playerId : null,
+        displayName: sanitizeDisplayName(bIn.displayName),
+        tag: bIn.authenticated ? bIn.tag : null,
+        pvpElo: Number.isFinite(bIn.pvpElo) ? Math.round(bIn.pvpElo) : 1200,
+        pvpRd: Number.isFinite(bIn.pvpRd) ? Math.round(bIn.pvpRd) : 240,
+        pvpGames: Number.isFinite(bIn.pvpGames) ? Math.max(0, Math.round(bIn.pvpGames ?? 0)) : 0,
+        connected: false,
+        disconnectedAt: null,
+      };
+    }
+
     const state: RoomState = {
       roomCode: params.roomCode,
       timeControlLabel: params.timeControlLabel,
       baseSeconds: params.baseSeconds,
       incrementSeconds: params.incrementSeconds,
       hostColorPref: params.hostColorPref,
+      variant,
+      initialFen: fenCheck.fen,
       ratedRequested: params.rated,
       ratedActive: false,
       status: 'waiting',
@@ -732,14 +927,14 @@ export class MatchRoom extends DurableObject<Env> {
       updatedAt: nowMs,
       startedAt: null,
       finishedAt: null,
-      fen: STARTING_FEN,
+      fen: fenCheck.fen,
       pgn: '',
-      turn: 'w',
+      turn: fenCheck.turn,
       whiteMs: baseMs,
       blackMs: baseMs,
       turnStartedAt: null,
       lagBankMs: { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS },
-      seats: { w: null, b: null },
+      seats: { w: preWhiteSeat, b: preBlackSeat },
       moves: [],
       drawOfferBy: null,
       rematchVotes: [],
@@ -755,16 +950,20 @@ export class MatchRoom extends DurableObject<Env> {
 
     return {
       created: true,
+      whiteSeatToken: preWhiteSeat?.seatToken,
+      blackSeatToken: preBlackSeat?.seatToken,
       room: {
         roomCode: state.roomCode,
         status: state.status,
         timeControlLabel: state.timeControlLabel,
         baseSeconds: state.baseSeconds,
         incrementSeconds: state.incrementSeconds,
+        variant,
+        initialFen: fenCheck.fen,
         ratedRequested: state.ratedRequested,
         ratedActive: state.ratedActive,
-        white: null,
-        black: null,
+        white: this.toPublicSeat(state.seats.w),
+        black: this.toPublicSeat(state.seats.b),
         movesCount: 0,
       },
     };
@@ -781,6 +980,8 @@ export class MatchRoom extends DurableObject<Env> {
       timeControlLabel: state.timeControlLabel,
       baseSeconds: state.baseSeconds,
       incrementSeconds: state.incrementSeconds,
+      variant: state.variant ?? 'standard',
+      initialFen: state.initialFen ?? STARTING_FEN,
       ratedRequested: state.ratedRequested,
       ratedActive: state.ratedActive,
       white: this.toPublicSeat(state.seats.w),
@@ -789,8 +990,25 @@ export class MatchRoom extends DurableObject<Env> {
     };
   }
 
-  /** Handles WebSocket upgrade forwarded from the main Worker with verified caller headers. */
+  /** Handles internal `/init` POST (from MatchmakingQueue DO) and WebSocket upgrades forwarded from the Worker. */
   override async fetch(request: Request): Promise<Response> {
+    const reqUrl = new URL(request.url);
+    if (request.method === 'POST' && reqUrl.pathname === '/init') {
+      try {
+        const body = (await request.json()) as InitializeRoomParams;
+        const result = await this.initializeRoom(body);
+        if (!result.created) {
+          return Response.json(result, { status: result.alreadyExists ? 409 : 400 });
+        }
+        return Response.json(result, { status: 200 });
+      } catch {
+        return Response.json(
+          { created: false, error: 'Invalid room initialization payload.' },
+          { status: 400 },
+        );
+      }
+    }
+
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket', { status: 426 });
     }
@@ -840,6 +1058,7 @@ export class MatchRoom extends DurableObject<Env> {
       state.seats.w.displayName = displayName;
       state.seats.w.connected = true;
       state.seats.w.disconnectedAt = null;
+      this.maybeActivateMatch(state, Date.now());
     } else if (
       authenticated &&
       playerId &&
@@ -851,6 +1070,7 @@ export class MatchRoom extends DurableObject<Env> {
       state.seats.b.displayName = displayName;
       state.seats.b.connected = true;
       state.seats.b.disconnectedAt = null;
+      this.maybeActivateMatch(state, Date.now());
     } else if (reclaiming) {
       // Defer seat assignment until the client sends `{ type: 'auth', seatToken }` over the open socket
       // so a refreshing guest in a waiting room does not accidentally claim the opponent's seat.
@@ -1016,6 +1236,7 @@ export class MatchRoom extends DurableObject<Env> {
         if (att.rttMs !== undefined) {
           this.lagCompMs.set(matchedRole, att.rttMs);
         }
+        this.maybeActivateMatch(state, nowMs);
         this.saveState(state);
         await this.scheduleNextAlarm(state);
         this.broadcastState(state);
@@ -1256,12 +1477,14 @@ export class MatchRoom extends DurableObject<Env> {
         }
 
         const baseMs = state.baseSeconds * 1000;
+        const rematchFen = state.initialFen ?? STARTING_FEN;
+        const rematchRules = new ChessRules(rematchFen);
         state.status = 'active';
         state.startedAt = nowMs;
         state.finishedAt = null;
-        state.fen = STARTING_FEN;
+        state.fen = rematchRules.fen();
         state.pgn = '';
-        state.turn = 'w';
+        state.turn = rematchRules.turn();
         state.whiteMs = baseMs;
         state.blackMs = baseMs;
         state.turnStartedAt = nowMs;

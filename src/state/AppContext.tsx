@@ -20,6 +20,10 @@ import {
   type CloudPlayerProfile,
 } from '../core/cloud/CloudService';
 import {
+  completeLichessPkceCallback,
+  LICHESS_PKCE_PENDING_KEY,
+} from '../core/cloud/LichessExplorerService';
+import {
   stockfishService,
   type EngineStatus,
 } from '../core/engine/StockfishService';
@@ -117,6 +121,7 @@ interface AppContextValue {
   setVoiceRate: (rate: number) => void;
   setBlindfoldMode: (enabled: boolean) => void;
   setSelectedBotId: (botId: string) => void;
+  setCoachLlmEnabled: (enabled: boolean) => void;
   recordPuzzleResult: (puzzleId: string, mistakes: number) => void;
   recordGameResult: (record: GameRecord) => void;
   setLocale: (locale: Locale) => void;
@@ -549,6 +554,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [initialLoc, refreshCloudSession]);
 
+  // Complete Lichess OAuth2 PKCE callback (?code=...&state=...) once on mount
+  const pkceHandledRef = useRef(false);
+  useEffect(() => {
+    if (pkceHandledRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code')?.trim();
+    const state = params.get('state')?.trim();
+    if (!code || !state) return;
+
+    let hasPending = false;
+    try {
+      hasPending = Boolean(window.sessionStorage.getItem(LICHESS_PKCE_PENDING_KEY));
+    } catch {
+      hasPending = false;
+    }
+    if (!hasPending) return;
+
+    pkceHandledRef.current = true;
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+
+    params.delete('code');
+    params.delete('state');
+    const remainingSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState(window.history.state, '', cleanUrl);
+
+    void completeLichessPkceCallback(code, state, redirectUri)
+      .then(() => {
+        window.dispatchEvent(new Event('eloquest-lichess-auth-changed'));
+        pushToast(t(userRef.current.locale, 'explorerPkceConnectedToast'), 'xp');
+      })
+      .catch(() => {
+        pushToast(t(userRef.current.locale, 'explorerPkceErrorToast'), 'error');
+      });
+  }, [pushToast]);
+
   const openArenaWithIntent = useCallback((intent: ArenaLaunchIntent) => {
     soundEngine.play('click');
     setArenaIntent(intent);
@@ -694,6 +735,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const cleaned = botId.trim().toLowerCase();
     if (!cleaned) return;
     setUser((prev) => ({ ...prev, selectedBotId: cleaned }));
+  }, []);
+
+  const setCoachLlmEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, coachLlmEnabled: enabled }));
   }, []);
 
   const recordPuzzleResult = useCallback((puzzleId: string, mistakes: number) => {
@@ -1065,6 +1111,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setVoiceRate,
       setBlindfoldMode,
       setSelectedBotId,
+      setCoachLlmEnabled,
       recordPuzzleResult,
       recordGameResult,
       setLocale,
@@ -1120,6 +1167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setVoiceRate,
       setBlindfoldMode,
       setSelectedBotId,
+      setCoachLlmEnabled,
       recordPuzzleResult,
       recordGameResult,
       setLocale,

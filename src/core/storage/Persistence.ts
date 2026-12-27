@@ -242,6 +242,7 @@ export function createDefaultState(): UserState {
     voiceRate: 1.0,
     blindfoldMode: false,
     selectedBotId: DEFAULT_BOT_ID,
+    coachLlmEnabled: true,
     elo: 800,
     ratingDeviation: 240,
     puzzleRd: 150,
@@ -330,6 +331,10 @@ export function loadUserState(): UserState {
           ? parsed.blindfoldMode
           : Boolean(defaults.blindfoldMode),
       selectedBotId: sanitizeBotId(parsed.selectedBotId, defaults.selectedBotId ?? DEFAULT_BOT_ID),
+      coachLlmEnabled:
+        typeof parsed.coachLlmEnabled === 'boolean'
+          ? parsed.coachLlmEnabled
+          : defaults.coachLlmEnabled ?? true,
       ratingDeviation: inferredRd,
       streak: streakState.streak,
       lastActiveDate: streakState.lastActiveDate,
@@ -447,6 +452,10 @@ export function parseImportedStateJson(raw: string): UserState | null {
         candidate.selectedBotId,
         defaults.selectedBotId ?? DEFAULT_BOT_ID,
       ),
+      coachLlmEnabled:
+        typeof candidate.coachLlmEnabled === 'boolean'
+          ? candidate.coachLlmEnabled
+          : defaults.coachLlmEnabled ?? true,
       elo,
       ratingDeviation: clampInt(candidate.ratingDeviation, 45, 350, defaults.ratingDeviation),
       puzzleRd: clampInt(candidate.puzzleRd, 45, 350, defaults.puzzleRd ?? 150),

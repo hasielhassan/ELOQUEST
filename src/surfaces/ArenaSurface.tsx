@@ -20,6 +20,7 @@ import {
   Microscope,
   RefreshCw,
   RotateCcw,
+  Shuffle,
   Sliders,
   Sparkles,
   Swords,
@@ -39,8 +40,14 @@ import { EvalGraph, type EvalGraphPoint } from '../components/EvalGraph';
 import { LichessGameBrowser } from '../components/LichessGameBrowser';
 import { MoveHistoryPanel } from '../components/MoveHistoryPanel';
 import { OnlineArenaPanel } from '../components/OnlineArenaPanel';
+import { OpeningExplorerPanel } from '../components/OpeningExplorerPanel';
 import { PlayerStrip } from '../components/PlayerStrip';
 import { SyzygyTablebaseCard } from '../components/SyzygyTablebaseCard';
+import {
+  explainMoveWithCoach,
+  generateBotBanterWithCoach,
+  type CoachLlmTier,
+} from '../core/ai/CoachLlmService';
 import {
   formatBlindfoldMoveAnnouncement,
   formatSanForSpeech,
@@ -48,6 +55,10 @@ import {
 } from '../core/audio/SanSpeechFormatter';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { webSpeechEngine } from '../core/audio/WebSpeechEngine';
+import {
+  generateChess960Position,
+  type Chess960Position,
+} from '../core/chess/Chess960';
 import {
   ChessRules,
   STARTING_FEN,
@@ -65,8 +76,14 @@ import {
 } from '../core/chess/OpeningsBook';
 import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
 import type { StudyGameRecord } from '../core/cloud/LichessService';
-import { selectBotPersonalityMove } from '../core/engine/BotPersonalityEngine';
-import { stockfishService } from '../core/engine/StockfishService';
+import {
+  engineLinesToCandidates,
+  selectBotPersonalityMove,
+} from '../core/engine/BotPersonalityEngine';
+import {
+  getTurnFromFen,
+  stockfishService,
+} from '../core/engine/StockfishService';
 import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type {
   AnalyzedMoveRecord,
@@ -100,6 +117,7 @@ import {
   HISTORICAL_BOTS,
   pickBotDialogue,
 } from '../data/bots/historicalBots';
+import { loadActiveSeasonalBots } from '../data/bots/seasonalPacks';
 import type { BotDialogueEvent, BotProfile } from '../data/bots/types';
 import {
   buildEscalatingRushQueue,
@@ -114,6 +132,7 @@ import { useApp } from '../state/AppContext';
 
 type ArenaTab = 'play' | 'online' | 'rush' | 'analysis';
 type PlaySubMode = 'ai' | 'friend';
+type PlayVariant = 'standard' | 'chess960';
 type RushMode = '3min' | '5min' | 'survival';
 type RushBandSelection = 'all' | PuzzleBandId;
 
@@ -153,9 +172,17 @@ const RUSH_BAND_OPTIONS: ReadonlyArray<{ id: RushBandSelection; labelKey: Transl
   { id: 'master', labelKey: 'rushBandMaster' },
 ];
 
-function resolveBotProfile(botId?: string): BotProfile {
+function resolveBotProfile(
+  botId?: string,
+  extraBots?: readonly BotProfile[],
+): BotProfile {
   if (!botId) return DEFAULT_HISTORICAL_BOT;
-  return getBotById(botId) ?? DEFAULT_HISTORICAL_BOT;
+  const normalized = botId.trim().toLowerCase();
+  if (extraBots && extraBots.length > 0) {
+    const match = extraBots.find((b) => b.id.toLowerCase() === normalized);
+    if (match) return match;
+  }
+  return getBotById(normalized) ?? DEFAULT_HISTORICAL_BOT;
 }
 
 function statusToSpokenGameStatus(
@@ -273,9 +300,52 @@ export const ArenaSurface: React.FC = () => {
   // ==================== PLAY (AI & FRIEND) STATE ====================
   const [inMatch, setInMatch] = useState<boolean>(false);
   const [playMode, setPlayMode] = useState<PlaySubMode>('ai');
+  const [playVariant, setPlayVariant] = useState<PlayVariant>('standard');
+  const [chess960Pos, setChess960Pos] = useState<Chess960Position>(() =>
+    generateChess960Position(),
+  );
+  const [activeMatchVariant, setActiveMatchVariant] = useState<PlayVariant>('standard');
+  const [activeChess960Id, setActiveChess960Id] = useState<number | null>(null);
+  const [seasonalBots, setSeasonalBots] = useState<BotProfile[]>([]);
+  const [seasonalPackNames, setSeasonalPackNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    void loadActiveSeasonalBots({
+      locale: user.locale,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!active || controller.signal.aborted) return;
+        setSeasonalBots(res.bots);
+        setSeasonalPackNames(res.packNames);
+      })
+      .catch(() => {
+        // Offline or uncached seasonal pack manifest is non-fatal
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [user.locale]);
+
+  const allAvailableBots = useMemo<readonly BotProfile[]>(() => {
+    if (seasonalBots.length === 0) return HISTORICAL_BOTS;
+    const seen = new Set(HISTORICAL_BOTS.map((b) => b.id));
+    const merged = [...HISTORICAL_BOTS];
+    for (const bot of seasonalBots) {
+      if (!seen.has(bot.id)) {
+        seen.add(bot.id);
+        merged.push(bot);
+      }
+    }
+    return merged;
+  }, [seasonalBots]);
+
   const selectedBot = useMemo<BotProfile>(
-    () => resolveBotProfile(user.selectedBotId),
-    [user.selectedBotId],
+    () => resolveBotProfile(user.selectedBotId, seasonalBots),
+    [user.selectedBotId, seasonalBots],
   );
   const [botDialogue, setBotDialogue] = useState<string>(() =>
     pickBotDialogue(resolveBotProfile(user.selectedBotId), 'opening', user.locale),
@@ -298,11 +368,17 @@ export const ArenaSurface: React.FC = () => {
   const [viewPly, setViewPly] = useState<number>(0);
   const [evalScore, setEvalScore] = useState<EngineScore>({ type: 'cp', value: 15 });
   const [premove, setPremove] = useState<PremoveSpec | null>(null);
-  const [coachMsg, setCoachMsg] = useState<{ title: string; body: string; color?: string }>({
+  const [coachMsg, setCoachMsg] = useState<{
+    title: string;
+    body: string;
+    color?: string;
+    tierUsed?: CoachLlmTier;
+  }>({
     title: 'Coach Nova',
     body: es
       ? 'Stockfish 19 evaluará tus jugadas en tiempo real.'
       : 'Stockfish 19 will evaluate your moves in real time.',
+    tierUsed: 'tier0-deterministic',
   });
   const [arrows, setArrows] = useState<BoardArrow[]>([]);
   const [badge, setBadge] = useState<SquareBadge | null>(null);
@@ -322,13 +398,16 @@ export const ArenaSurface: React.FC = () => {
   const [blackSec, setBlackSec] = useState<number>(600);
   const matchActiveRef = useRef<boolean>(false);
   const matchEvalTokenRef = useRef<number>(0);
+  const botDialogueTokenRef = useRef<number>(0);
   const playerColorRef = useRef<PieceColor>('w');
   const selectedBotRef = useRef<BotProfile>(selectedBot);
   const playModeRef = useRef<PlaySubMode>('ai');
+  const activeMatchVariantRef = useRef<PlayVariant>('standard');
   const branchContextRef = useRef<BranchPracticeContext | null>(null);
   const premoveRef = useRef<PremoveSpec | null>(null);
   const voiceVerbosityRef = useRef<VoiceVerbosity>(user.voiceVerbosity ?? 'off');
   const blindfoldModeRef = useRef<boolean>(Boolean(user.blindfoldMode));
+  const coachLlmEnabledRef = useRef<boolean>(user.coachLlmEnabled !== false);
   const localeRef = useRef(user.locale);
   const prevEvalRef = useRef<{ score: EngineScore; bestMove: string | null; pv: string[] }>({
     score: { type: 'cp', value: 15 },
@@ -341,23 +420,45 @@ export const ArenaSurface: React.FC = () => {
     playerColorRef.current = playerColor;
     selectedBotRef.current = selectedBot;
     playModeRef.current = playMode;
+    activeMatchVariantRef.current = activeMatchVariant;
     branchContextRef.current = branchContext;
     voiceVerbosityRef.current = user.voiceVerbosity ?? 'off';
     blindfoldModeRef.current = Boolean(user.blindfoldMode);
+    coachLlmEnabledRef.current = user.coachLlmEnabled !== false;
     localeRef.current = user.locale;
   }, [
     playerColor,
     selectedBot,
     playMode,
+    activeMatchVariant,
     branchContext,
     user.voiceVerbosity,
     user.blindfoldMode,
+    user.coachLlmEnabled,
     user.locale,
   ]);
 
   const triggerBotDialogue = useCallback(
-    (bot: BotProfile, event: BotDialogueEvent) => {
-      setBotDialogue(pickBotDialogue(bot, event, localeRef.current));
+    (bot: BotProfile, event: BotDialogueEvent, facts: MoveFacts | null = null) => {
+      const token = ++botDialogueTokenRef.current;
+      const loc = localeRef.current;
+      setBotDialogue(pickBotDialogue(bot, event, loc));
+      if (!coachLlmEnabledRef.current) return;
+
+      void generateBotBanterWithCoach(bot, facts, event, loc)
+        .then((res) => {
+          if (
+            botDialogueTokenRef.current === token &&
+            res.validated &&
+            res.tierUsed !== 'tier0-deterministic' &&
+            res.text
+          ) {
+            setBotDialogue(res.text);
+          }
+        })
+        .catch(() => {
+          // Tier 0 fallback line is already shown
+        });
     },
     [],
   );
@@ -962,8 +1063,26 @@ export const ArenaSurface: React.FC = () => {
       const currentFen = rulesRef.current.fen();
       const moverColor = rulesRef.current.turn();
       const uciHistory = currentMoves.map((m) => m.uci);
+      const isChess960 = activeMatchVariantRef.current === 'chess960';
       const selection = await selectBotPersonalityMove(currentFen, activeBot, {
         uciHistory,
+        ...(isChess960
+          ? {
+              evaluateCandidates: async (evalFen, depth, multiPV) => {
+                const res = await stockfishService.analyze({
+                  fen: evalFen,
+                  depth,
+                  multiPV,
+                  chess960: true,
+                });
+                const cands = engineLinesToCandidates(res.lines, getTurnFromFen(evalFen));
+                if (cands.length === 0 && res.bestMove) {
+                  return [{ uci: res.bestMove.toLowerCase(), cp: 0 }];
+                }
+                return cands;
+              },
+            }
+          : {}),
       });
       if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
 
@@ -1011,6 +1130,7 @@ export const ArenaSurface: React.FC = () => {
           fen: afterFen,
           depth: 9,
           multiPV: 1,
+          chess960: isChess960,
         });
         if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
         if (evalRes.lines[0]?.score) nextScore = evalRes.lines[0].score;
@@ -1079,7 +1199,7 @@ export const ArenaSurface: React.FC = () => {
     }
 
     const resolvedBot = options?.botId
-      ? resolveBotProfile(options.botId)
+      ? resolveBotProfile(options.botId, seasonalBots)
       : selectedBotRef.current;
     if (resolvedBot.id !== selectedBotRef.current.id) {
       selectedBotRef.current = resolvedBot;
@@ -1088,7 +1208,14 @@ export const ArenaSurface: React.FC = () => {
     setBotLastFromBook(false);
     triggerBotDialogue(resolvedBot, 'opening');
 
-    const requestedFen = options?.startFen?.trim();
+    const isCustomBranch = Boolean(options?.startFen);
+    const isChess960Match = !isCustomBranch && playVariant === 'chess960';
+    const nextVariant: PlayVariant = isChess960Match ? 'chess960' : 'standard';
+    activeMatchVariantRef.current = nextVariant;
+    setActiveMatchVariant(nextVariant);
+    setActiveChess960Id(isChess960Match ? chess960Pos.id : null);
+
+    const requestedFen = options?.startFen?.trim() || (isChess960Match ? chess960Pos.fen : '');
     const initialRules = requestedFen ? new ChessRules(requestedFen) : new ChessRules();
     const resolvedStartFen = initialRules.fen();
 
@@ -1098,7 +1225,6 @@ export const ArenaSurface: React.FC = () => {
     setConfirmMatchAction(null);
     setMatchStartFen(resolvedStartFen);
 
-    const isCustomBranch = Boolean(options?.startFen);
     const nextBranch: BranchPracticeContext | null = isCustomBranch
       ? {
           startFen: resolvedStartFen,
@@ -1149,6 +1275,7 @@ export const ArenaSurface: React.FC = () => {
           : es
             ? 'Partida local contra un amigo. Mueven las blancas primero.'
             : 'Local pass and play match started. White moves first.',
+      tierUsed: 'tier0-deterministic',
     });
 
     setInMatch(true);
@@ -1166,8 +1293,8 @@ export const ArenaSurface: React.FC = () => {
           void triggerStockfishReply([]);
         }
       }, 280);
-    } else if (isCustomBranch && coachEnabled) {
-      // Seed prevEvalRef accurately for custom starting positions
+    } else if ((isCustomBranch || isChess960Match) && coachEnabled) {
+      // Seed prevEvalRef accurately for custom or Chess960 starting positions
       void (async () => {
         try {
           await ensureEngineReady();
@@ -1176,6 +1303,7 @@ export const ArenaSurface: React.FC = () => {
             fen: resolvedStartFen,
             depth: 9,
             multiPV: 1,
+            chess960: isChess960Match,
           });
           if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
           const score = res.lines[0]?.score ?? { type: 'cp', value: 0 };
@@ -1246,10 +1374,12 @@ export const ArenaSurface: React.FC = () => {
     if (coachEnabled && !status.over) {
       try {
         await ensureEngineReady();
+        const isChess960 = activeMatchVariantRef.current === 'chess960';
         const evalRes = await stockfishService.analyze({
           fen: afterFen,
           depth: 9,
           multiPV: 1,
+          chess960: isChess960,
         });
         if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
         if (evalRes.lines[0]?.score) {
@@ -1308,7 +1438,35 @@ export const ArenaSurface: React.FC = () => {
           title: commentary.title,
           body: spokenCoachText,
           color: classification.color,
+          tierUsed: 'tier0-deterministic',
         });
+
+        if (coachLlmEnabledRef.current) {
+          const coachTitle = commentary.title;
+          const coachColor = classification.color;
+          const coachLocale = user.locale;
+          void explainMoveWithCoach(facts, coachLocale)
+            .then((res) => {
+              if (
+                matchActiveRef.current &&
+                matchEvalTokenRef.current === token &&
+                res.validated &&
+                res.tierUsed !== 'tier0-deterministic' &&
+                res.text
+              ) {
+                setCoachMsg({
+                  title: coachTitle,
+                  body: res.text,
+                  color: coachColor,
+                  tierUsed: res.tierUsed,
+                });
+              }
+            })
+            .catch(() => {
+              // Keep instant Tier 0 explanation
+            });
+        }
+
         setBadge({
           square: moved.to,
           symbol: classification.symbol,
@@ -1317,10 +1475,10 @@ export const ArenaSurface: React.FC = () => {
         if (classification.quality === 'brilliant') {
           soundEngine.play('brilliant');
           if (playModeRef.current === 'ai') {
-            triggerBotDialogue(selectedBotRef.current, 'brilliant');
+            triggerBotDialogue(selectedBotRef.current, 'brilliant', facts);
           }
         } else if (classification.quality === 'blunder' && playModeRef.current === 'ai') {
-          triggerBotDialogue(selectedBotRef.current, 'blunder');
+          triggerBotDialogue(selectedBotRef.current, 'blunder', facts);
         }
         setEvalScore(scoreAfter);
         prevEvalRef.current = {
@@ -1414,6 +1572,7 @@ export const ArenaSurface: React.FC = () => {
         fen: rulesRef.current.fen(),
         depth: 12,
         multiPV: 1,
+        chess960: activeMatchVariantRef.current === 'chess960',
       });
       if (res.bestMove) {
         const bestSan = rulesRef.current.uciLineToSan(
@@ -1431,6 +1590,7 @@ export const ArenaSurface: React.FC = () => {
           title: es ? 'Pista de Stockfish 19' : 'Stockfish 19 hint',
           body: `${bestSan.join(' ')}${res.lines[0] ? ` (${formatEngineScore(res.lines[0].score)})` : ''}`,
           color: 'var(--eq-brilliant)',
+          tierUsed: 'tier0-deterministic',
         });
         soundEngine.play('click');
       } else {
@@ -1500,6 +1660,7 @@ export const ArenaSurface: React.FC = () => {
             fen: undoneFen,
             depth: 9,
             multiPV: 1,
+            chess960: activeMatchVariantRef.current === 'chess960',
           });
           if (!matchActiveRef.current || matchEvalTokenRef.current !== token) return;
           const refreshedScore = res.lines[0]?.score ?? resetScore;
@@ -2124,19 +2285,95 @@ export const ArenaSurface: React.FC = () => {
                 </div>
 
                 {playMode === 'ai' && (
-                  <BotSelectorPanel
-                    selectedBotId={selectedBot.id}
-                    locale={user.locale}
-                    onSelectBot={(bot) => {
-                      setSelectedBotId(bot.id);
-                      setBotDialogue(pickBotDialogue(bot, 'opening', user.locale));
-                    }}
-                    onEnableBlindfoldVoice={handleEnableBlindfoldVoice}
-                    blindfoldVoiceActive={
-                      Boolean(user.blindfoldMode) && user.voiceVerbosity === 'blindfold'
-                    }
-                  />
+                  <div className="eq-stack-sm">
+                    {seasonalPackNames.length > 0 && (
+                      <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <span className="eq-badge eq-badge--gold">
+                          <Sparkles size={12} aria-hidden="true" />
+                          {t(user.locale, 'seasonalPackLabel')}
+                        </span>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                          {tf(user.locale, 'seasonalActiveBanner', {
+                            names: seasonalPackNames.join(', '),
+                          })}
+                        </span>
+                      </div>
+                    )}
+                    <BotSelectorPanel
+                      selectedBotId={selectedBot.id}
+                      locale={user.locale}
+                      extraBots={seasonalBots}
+                      onSelectBot={(bot) => {
+                        setSelectedBotId(bot.id);
+                        setBotDialogue(pickBotDialogue(bot, 'opening', user.locale));
+                      }}
+                      onEnableBlindfoldVoice={handleEnableBlindfoldVoice}
+                      blindfoldVoiceActive={
+                        Boolean(user.blindfoldMode) && user.voiceVerbosity === 'blindfold'
+                      }
+                    />
+                  </div>
                 )}
+
+                {/* Variant Selector: Standard / Chess960 */}
+                <div className="eq-chess960-bar">
+                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <div className="eq-stack-sm" style={{ gap: 6 }}>
+                      <div className="eq-display-kicker">{t(user.locale, 'mmVariantLabel')}</div>
+                      <div
+                        className="eq-row"
+                        style={{ gap: 8, flexWrap: 'wrap' }}
+                        role="group"
+                        aria-label={t(user.locale, 'mmVariantLabel')}
+                      >
+                        {(['standard', 'chess960'] as const).map((variantOption) => (
+                          <button
+                            key={variantOption}
+                            type="button"
+                            aria-pressed={playVariant === variantOption}
+                            className={`eq-pill ${playVariant === variantOption ? 'eq-pill--active' : ''}`}
+                            onClick={() => {
+                              setPlayVariant(variantOption);
+                              soundEngine.play('click');
+                            }}
+                          >
+                            {variantOption === 'chess960' && (
+                              <Shuffle size={13} aria-hidden="true" />
+                            )}
+                            {variantOption === 'chess960'
+                              ? t(user.locale, 'mmVariantChess960')
+                              : t(user.locale, 'mmVariantStandard')}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {playVariant === 'chess960' && (
+                      <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <span className="eq-badge eq-badge--gold eq-mono">
+                          {tf(user.locale, 'chess960PositionId', { id: chess960Pos.id })}
+                        </span>
+                        <span
+                          className="eq-badge eq-badge--forest eq-mono"
+                          title={t(user.locale, 'chess960BackRank')}
+                        >
+                          {chess960Pos.backRank}
+                        </span>
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--outline eq-btn--sm"
+                          onClick={() => {
+                            setChess960Pos(generateChess960Position());
+                            soundEngine.play('click');
+                          }}
+                        >
+                          <Shuffle size={13} aria-hidden="true" />
+                          {t(user.locale, 'chess960NewPosition')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
 
                 <div>
                   <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
@@ -2400,7 +2637,7 @@ export const ArenaSurface: React.FC = () => {
                       });
                     }}
                   >
-                    {HISTORICAL_BOTS.map((bot) => (
+                    {allAvailableBots.map((bot) => (
                       <option key={bot.id} value={bot.id}>
                         {bot.name} ({bot.estimatedElo})
                       </option>
@@ -2431,6 +2668,19 @@ export const ArenaSurface: React.FC = () => {
               {/* Board + Player Bars + Golden Clock Pills */}
               <div className="eq-col-7">
                 <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                  {/* Active Chess960 Position Badge */}
+                  {activeMatchVariant === 'chess960' && activeChess960Id !== null && (
+                    <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-badge eq-badge--gold">
+                        <Shuffle size={12} aria-hidden="true" />
+                        {t(user.locale, 'chess960Label')}
+                      </span>
+                      <span className="eq-badge eq-badge--forest eq-mono">
+                        {tf(user.locale, 'chess960PositionId', { id: activeChess960Id })}
+                      </span>
+                    </div>
+                  )}
+
                   {/* Active Historical Bot Dialogue Banner */}
                   {playMode === 'ai' && (
                     <div className="eq-bot-match-banner">
@@ -2635,8 +2885,24 @@ export const ArenaSurface: React.FC = () => {
                 <div className="eq-card eq-stack">
                   <div className="eq-row-between">
                     <div>
-                      <div className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
-                        Coach Nova · Stockfish 19
+                      <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <div className="eq-display-kicker" style={{ color: 'var(--text-accent)' }}>
+                          Coach Nova · Stockfish 19
+                        </div>
+                        {coachMsg.tierUsed && (
+                          <span
+                            className={`eq-badge ${
+                              coachMsg.tierUsed === 'tier0-deterministic'
+                                ? 'eq-badge--forest'
+                                : 'eq-badge--gold'
+                            }`}
+                            style={{ fontSize: '0.66rem', padding: '2px 7px' }}
+                          >
+                            {coachMsg.tierUsed === 'tier0-deterministic'
+                              ? t(user.locale, 'coachTier0Badge')
+                              : t(user.locale, 'coachTier1Badge')}
+                          </span>
+                        )}
                       </div>
                       <h2 style={{ fontWeight: 700, fontSize: '1.02rem', marginTop: 2 }}>
                         {coachMsg.title}
@@ -3186,6 +3452,14 @@ export const ArenaSurface: React.FC = () => {
               <div className="eq-col-5 eq-stack">
                 {/* Syzygy 7-Piece Tablebase Card (auto-hidden when > 7 pieces) */}
                 <SyzygyTablebaseCard
+                  fen={labFen}
+                  locale={user.locale}
+                  isOnline={pwa.isOnline}
+                  onPlayMove={handleLabUciMove}
+                />
+
+                {/* Hybrid 2-Layer Opening Explorer (Offline Master Book + Lichess PKCE) */}
+                <OpeningExplorerPanel
                   fen={labFen}
                   locale={user.locale}
                   isOnline={pwa.isOnline}

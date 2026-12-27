@@ -2,8 +2,13 @@
  * HTTP & WebSocket API router for ELOQUEST Cloudflare Worker.
  */
 
+import { ChessRules } from '../src/core/chess/ChessRules';
+import {
+  getSpeedBucket,
+  type MatchmakingSpeedBucket,
+} from '../src/core/cloud/MatchmakingClient';
 import { generateRoomCode } from './crypto';
-import type { RoomInfoDto } from './match-room';
+import type { MatchVariant, RoomInfoDto } from './match-room';
 import {
   assertSameOrigin,
   clearSessionCookieHeaders,
@@ -42,6 +47,11 @@ export interface PlayerRow {
   training_rd: number;
   pvp_elo: number;
   pvp_rd: number;
+  pvp_vol?: number;
+  color_balance?: number;
+  bullet_elo?: number;
+  blitz_elo?: number;
+  rapid_elo?: number;
   xp: number;
   weekly_xp: number;
   week_key: string;
@@ -68,6 +78,11 @@ export interface CloudPlayerDto {
   trainingRd: number;
   pvpElo: number;
   pvpRd: number;
+  pvpVol: number;
+  colorBalance: number;
+  bulletElo: number;
+  blitzElo: number;
+  rapidElo: number;
   xp: number;
   weeklyXp: number;
   weekKey: string;
@@ -167,6 +182,11 @@ async function toPlayerDto(db: D1Database, row: PlayerRow): Promise<CloudPlayerD
     trainingRd: row.training_rd,
     pvpElo: row.pvp_elo,
     pvpRd: row.pvp_rd,
+    pvpVol: typeof row.pvp_vol === 'number' && Number.isFinite(row.pvp_vol) ? row.pvp_vol : 0.06,
+    colorBalance: typeof row.color_balance === 'number' && Number.isFinite(row.color_balance) ? row.color_balance : 0,
+    bulletElo: typeof row.bullet_elo === 'number' && Number.isFinite(row.bullet_elo) ? row.bullet_elo : 1200,
+    blitzElo: typeof row.blitz_elo === 'number' && Number.isFinite(row.blitz_elo) ? row.blitz_elo : 1200,
+    rapidElo: typeof row.rapid_elo === 'number' && Number.isFinite(row.rapid_elo) ? row.rapid_elo : 1200,
     xp: row.xp,
     weeklyXp: row.week_key === currentWeek ? row.weekly_xp : 0,
     weekKey: currentWeek,
@@ -595,7 +615,7 @@ export async function handleApiRequest(
   }
 
   // 7. Real-Time Multiplayer Room Creation (Durable Object)
-  if (path === '/api/rooms' && method === 'POST') {
+  if ((path === '/api/rooms' || path === '/api/matches') && method === 'POST') {
     const parsed = await readJsonBodyWithLimit<{
       timeControlLabel?: string;
       baseSeconds?: number;
@@ -603,6 +623,8 @@ export async function handleApiRequest(
       hostColorPref?: 'w' | 'b' | 'random';
       rated?: boolean;
       guestName?: string;
+      variant?: MatchVariant;
+      initialFen?: string;
     }>(request);
     if (!parsed.ok) {
       return noStoreJson({ error: parsed.error }, parsed.status);
@@ -621,6 +643,21 @@ export async function handleApiRequest(
 
     const hostColorPref: 'w' | 'b' | 'random' =
       body.hostColorPref === 'w' || body.hostColorPref === 'b' ? body.hostColorPref : 'random';
+    const variant: MatchVariant = body.variant === 'chess960' ? 'chess960' : 'standard';
+
+    let initialFen: string | undefined;
+    if (typeof body.initialFen === 'string' && body.initialFen.trim().length > 0) {
+      const candidateFen = body.initialFen.trim();
+      if (candidateFen.length > 128) {
+        return noStoreJson({ error: 'Initial FEN exceeds maximum length.' }, 400);
+      }
+      const validator = new ChessRules();
+      if (!validator.loadFen(candidateFen)) {
+        return noStoreJson({ error: 'Invalid initial FEN.' }, 400);
+      }
+      initialFen = validator.fen();
+    }
+
     // Only allow rated PvP rooms when created by an authenticated cloud player
     const rated = Boolean(body.rated && player);
 
@@ -635,6 +672,8 @@ export async function handleApiRequest(
         incrementSeconds,
         hostColorPref,
         rated,
+        variant,
+        initialFen,
         creatorDisplayName: player
           ? player.display_name
           : sanitizeDisplayName(body.guestName),
@@ -643,6 +682,9 @@ export async function handleApiRequest(
       if (result.created) {
         createdRoom = result.room;
         break;
+      }
+      if (!result.alreadyExists) {
+        return noStoreJson({ error: result.error ?? 'Failed to initialize room.' }, 400);
       }
     }
 
@@ -660,7 +702,63 @@ export async function handleApiRequest(
     });
   }
 
-  // 8. Room info & WebSocket upgrade
+  // 8. Live Matchmaking Queue WebSocket (sharded by bullet | blitz | rapid Durable Object)
+  if (path === '/api/matchmaking/ws' && method === 'GET') {
+    if (!assertSameOrigin(request, env)) {
+      return new Response('Cross-origin WebSocket rejected', { status: 403 });
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected WebSocket upgrade', { status: 426 });
+    }
+
+    const rawBucket = url.searchParams.get('bucket')?.toLowerCase();
+    let speedBucket: MatchmakingSpeedBucket;
+    if (rawBucket === 'bullet' || rawBucket === 'blitz' || rawBucket === 'rapid') {
+      speedBucket = rawBucket;
+    } else {
+      const baseSecParam = Number(url.searchParams.get('baseSeconds'));
+      speedBucket =
+        Number.isFinite(baseSecParam) && baseSecParam > 0
+          ? getSpeedBucket(baseSecParam)
+          : 'blitz';
+    }
+
+    const player = await loadAuthenticatedPlayer(request, env);
+    const guestName = sanitizeDisplayName(url.searchParams.get('name'));
+
+    const forwardUrl = new URL(request.url);
+    forwardUrl.pathname = '/ws';
+    forwardUrl.search = '';
+
+    const forwardHeaders = new Headers();
+    for (const headerName of SAFE_WS_HANDSHAKE_HEADERS) {
+      const value = request.headers.get(headerName);
+      if (value !== null) {
+        forwardHeaders.set(headerName, value);
+      }
+    }
+    if (player) {
+      forwardHeaders.set('X-Eq-Authenticated', '1');
+      forwardHeaders.set('X-Eq-Player-Id', player.id);
+      forwardHeaders.set('X-Eq-Display-Name', player.display_name);
+      forwardHeaders.set('X-Eq-Tag', player.tag);
+      forwardHeaders.set('X-Eq-Pvp-Elo', String(player.pvp_elo));
+      forwardHeaders.set('X-Eq-Pvp-Rd', String(player.pvp_rd));
+      forwardHeaders.set('X-Eq-Pvp-Games', String(player.pvp_games));
+      forwardHeaders.set('X-Eq-Color-Balance', String(player.color_balance ?? 0));
+      forwardHeaders.set('X-Eq-Bullet-Elo', String(player.bullet_elo ?? player.pvp_elo));
+      forwardHeaders.set('X-Eq-Blitz-Elo', String(player.blitz_elo ?? player.pvp_elo));
+      forwardHeaders.set('X-Eq-Rapid-Elo', String(player.rapid_elo ?? player.pvp_elo));
+    } else {
+      forwardHeaders.set('X-Eq-Authenticated', '0');
+      forwardHeaders.set('X-Eq-Display-Name', guestName);
+    }
+
+    const queueStub = env.MATCHMAKING_QUEUE.getByName(speedBucket);
+    return queueStub.fetch(new Request(forwardUrl.toString(), { headers: forwardHeaders }));
+  }
+
+  // 9. Room info & WebSocket upgrade
   const roomMatch = /^\/api\/rooms\/([A-Z0-9]{4,10})\/(info|ws)$/i.exec(path);
   if (roomMatch) {
     const code = roomMatch[1].toUpperCase();

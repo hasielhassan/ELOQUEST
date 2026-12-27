@@ -196,6 +196,8 @@ export interface UserState {
   blindfoldMode?: boolean;
   /** Last selected historical personality bot ID (default 'alan-turing'). */
   selectedBotId?: string;
+  /** Whether Tier 1 Browser AI prose polish is enabled for Coach Nova and bot banter (default true). */
+  coachLlmEnabled?: boolean;
   elo: number;
   /** Glicko-2 rating deviation (RD). > 95 or < 5 AI games is treated as Provisional. */
   ratingDeviation: number;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -8,11 +8,14 @@ import {
   EyeOff,
   FileText,
   Globe,
+  Link2,
+  LogOut,
   Microscope,
   RotateCcw,
   Scale,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Swords,
   Trash2,
   Trophy,
@@ -21,8 +24,14 @@ import {
 } from 'lucide-react';
 import { CloudIdentityCard } from '../components/CloudIdentityCard';
 import { EloChart } from '../components/EloChart';
+import { InsightsDashboard } from '../components/InsightsDashboard';
 import { LegalModal, type LegalTab } from '../components/LegalModal';
 import { RadarChart } from '../components/RadarChart';
+import {
+  probeAvailableTiers,
+  type TierAvailabilityStatus,
+} from '../core/ai/CoachLlmService';
+import { computeLocalInsights } from '../core/analytics/InsightsEngine';
 import {
   DEFAULT_VOICE_RATE,
   VOICE_RATE_MAX,
@@ -33,6 +42,12 @@ import {
   cloudService,
   type CloudLeaderboardEntry,
 } from '../core/cloud/CloudService';
+import {
+  buildLichessPkceAuthorizeUrl,
+  disconnectLichessAccount,
+  getLichessAuthStatus,
+  type LichessAuthStatus,
+} from '../core/cloud/LichessExplorerService';
 import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type {
   AppTheme,
@@ -88,6 +103,7 @@ export const ProfileSurface: React.FC = () => {
     setVoiceVerbosity,
     setVoiceRate,
     setBlindfoldMode,
+    setCoachLlmEnabled,
     updateUser,
     resetOnboarding,
     resetAllData,
@@ -115,7 +131,85 @@ export const ProfileSurface: React.FC = () => {
   const [cloudEntries, setCloudEntries] = useState<CloudLeaderboardEntry[] | null>(null);
   const [cloudBoardWeek, setCloudBoardWeek] = useState<string>('');
   const [loadingBoard, setLoadingBoard] = useState<boolean>(false);
+  const [coachTiers, setCoachTiers] = useState<TierAvailabilityStatus[]>([]);
+  const [lichessAuth, setLichessAuth] = useState<LichessAuthStatus>(() =>
+    getLichessAuthStatus(),
+  );
+  const [lichessBusy, setLichessBusy] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const localInsights = useMemo(
+    () => computeLocalInsights(user.gameArchive),
+    [user.gameArchive],
+  );
+
+  const radarSkills = useMemo(
+    () =>
+      localInsights.analyzedGames > 0
+        ? {
+            ...user.skills,
+            openings: localInsights.derivedSkills.openings,
+            endgames: localInsights.derivedSkills.endgames,
+          }
+        : user.skills,
+    [
+      localInsights.analyzedGames,
+      localInsights.derivedSkills.endgames,
+      localInsights.derivedSkills.openings,
+      user.skills,
+    ],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void probeAvailableTiers()
+      .then((tiers) => {
+        if (active) setCoachTiers(tiers);
+      })
+      .catch(() => {
+        // Fallback: Tier 0 deterministic is always available
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncAuth = () => setLichessAuth(getLichessAuthStatus());
+    window.addEventListener('eloquest-lichess-auth-changed', syncAuth);
+    window.addEventListener('storage', syncAuth);
+    return () => {
+      window.removeEventListener('eloquest-lichess-auth-changed', syncAuth);
+      window.removeEventListener('storage', syncAuth);
+    };
+  }, []);
+
+  const handleConnectLichess = useCallback(async () => {
+    if (lichessBusy || typeof window === 'undefined') return;
+    setLichessBusy(true);
+    try {
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const { url } = await buildLichessPkceAuthorizeUrl(redirectUri);
+      window.location.assign(url);
+    } catch {
+      setLichessBusy(false);
+    }
+  }, [lichessBusy]);
+
+  const handleDisconnectLichess = useCallback(async () => {
+    if (lichessBusy) return;
+    setLichessBusy(true);
+    try {
+      await disconnectLichessAccount();
+      setLichessAuth(getLichessAuthStatus());
+      window.dispatchEvent(new Event('eloquest-lichess-auth-changed'));
+      pushToast(t(user.locale, 'explorerLichessDisconnected'), 'info');
+    } finally {
+      setLichessBusy(false);
+    }
+  }, [lichessBusy, pushToast, user.locale]);
+
+  const tier1Status = coachTiers.find((tier) => tier.id === 'tier1-browser-ai');
 
   const openLegal = (tab: LegalTab) => {
     setLegalTab(tab);
@@ -767,7 +861,7 @@ export const ProfileSurface: React.FC = () => {
           <h2 style={{ fontSize: '1.08rem', marginBottom: 12 }}>
             {t(user.locale, 'skillRadar')}
           </h2>
-          <RadarChart skills={user.skills} locale={user.locale} />
+          <RadarChart skills={radarSkills} locale={user.locale} />
         </div>
 
         <div className="eq-col-6 eq-stack">
@@ -822,6 +916,9 @@ export const ProfileSurface: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Client-First Local Chess Insights Dashboard */}
+      <InsightsDashboard games={user.gameArchive} locale={user.locale} />
 
       {/* Recent Matches Archive (Re-open in Stockfish 19 Lab!) */}
       <div className="eq-card eq-stack">
@@ -1165,6 +1262,120 @@ export const ProfileSurface: React.FC = () => {
               <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                 {t(user.locale, 'blindfoldModeDesc')}
               </span>
+            </div>
+          </div>
+        </div>
+
+        {/* AI Coach Engine & Lichess Explorer (PKCE) Settings */}
+        <div className="eq-grid-2">
+          {/* AI Coach Engine Card */}
+          <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 10 }}>
+            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="eq-row" style={{ gap: 8 }}>
+                <Sparkles size={16} color="var(--text-accent)" aria-hidden="true" />
+                <div className="eq-display-kicker">{t(user.locale, 'coachEngineTitle')}</div>
+              </div>
+              <span
+                className={`eq-badge ${tier1Status?.available ? 'eq-badge--gold' : 'eq-badge--forest'}`}
+              >
+                {tier1Status?.available
+                  ? t(user.locale, 'coachTier1Badge')
+                  : t(user.locale, 'coachTier0Badge')}
+              </span>
+            </div>
+
+            <div className="eq-stack-sm" style={{ gap: 6 }}>
+              <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {t(user.locale, 'coachTier0Label')}
+                </strong>
+                <span style={{ color: 'var(--text-accent)', fontWeight: 600 }}>
+                  {t(user.locale, 'coachTier0AlwaysReady')}
+                </span>
+              </div>
+              <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {t(user.locale, 'coachTier1Label')}
+                </strong>
+                <span
+                  style={{
+                    color: tier1Status?.available ? 'var(--text-gold)' : 'var(--text-muted)',
+                    fontWeight: 600,
+                  }}
+                >
+                  {tier1Status?.available
+                    ? t(user.locale, 'coachTier1Available')
+                    : t(user.locale, 'coachTier1Unavailable')}
+                </span>
+              </div>
+            </div>
+
+            <div className="eq-stack-sm" style={{ gap: 4 }}>
+              <label className="eq-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={user.coachLlmEnabled !== false}
+                  onChange={(e) => setCoachLlmEnabled(e.target.checked)}
+                />
+                <span className="eq-switch-track" aria-hidden="true" />
+                <span>{t(user.locale, 'coachEnableLlmLabel')}</span>
+              </label>
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                {t(user.locale, 'coachEnableLlmDesc')}
+              </span>
+            </div>
+          </div>
+
+          {/* Lichess Explorer Connection (PKCE) Card */}
+          <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 10 }}>
+            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="eq-row" style={{ gap: 8 }}>
+                <Globe size={16} color="var(--text-accent)" aria-hidden="true" />
+                <div className="eq-display-kicker">
+                  {t(user.locale, 'explorerLichessSectionTitle')}
+                </div>
+              </div>
+              <span
+                className={`eq-badge ${lichessAuth.connected ? 'eq-badge--forest' : 'eq-badge--gold'}`}
+              >
+                {lichessAuth.connected
+                  ? t(user.locale, 'explorerLichessConnected')
+                  : t(user.locale, 'explorerLichessDisconnected')}
+              </span>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              {t(user.locale, 'explorerLichessDesc')}
+            </p>
+
+            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              {lichessAuth.connected ? (
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--outline eq-btn--sm"
+                  disabled={lichessBusy}
+                  onClick={() => void handleDisconnectLichess()}
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                  {t(user.locale, 'explorerDisconnectLichess')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--coral eq-btn--sm"
+                  disabled={lichessBusy || !pwa.isOnline}
+                  onClick={() => void handleConnectLichess()}
+                >
+                  <Link2 size={14} aria-hidden="true" />
+                  {t(user.locale, 'explorerConnectLichess')}
+                </button>
+              )}
+              {!lichessAuth.connected && (
+                <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  {t(user.locale, 'explorerLichessStatusOff')}
+                </span>
+              )}
             </div>
           </div>
         </div>

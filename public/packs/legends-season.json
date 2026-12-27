@@ -1,0 +1,292 @@
+{
+  "manifest": {
+    "id": "legends-season-2026",
+    "version": "1.0.0",
+    "name": {
+      "en": "Grandmaster Legends Season",
+      "es": "Temporada de Leyendas"
+    },
+    "description": {
+      "en": "Guest historical masters bringing romantic open-file attacks, classical precision, and fearless tactical sacrifices.",
+      "es": "Maestros históricos invitados con ataques románticos, precisión clásica y sacrificios tácticos audaces."
+    },
+    "accentToken": "gold",
+    "activeWindow": {
+      "fromIso": "2026-01-01T00:00:00Z",
+      "toIso": "2027-12-31T23:59:59Z"
+    },
+    "botCount": 3
+  },
+  "bots": [
+    {
+      "id": "paul-morphy",
+      "packId": "legends-season-2026",
+      "name": "Paul Morphy",
+      "era": "1837-1884",
+      "estimatedElo": 2350,
+      "eloRange": [2280, 2420],
+      "tier": "master",
+      "initials": "PM",
+      "accentToken": "coral",
+      "openingBookId": "romantic-attack",
+      "activeWindow": {
+        "fromIso": "2026-01-01T00:00:00Z",
+        "toIso": "2027-12-31T23:59:59Z"
+      },
+      "style": {
+        "searchDepth": 10,
+        "multiPV": 5,
+        "targetAcpl": 15,
+        "maxBlunderCp": 55,
+        "blunderRate": 0.008,
+        "softmaxTemp": 0.3,
+        "traits": {
+          "aggression": 0.88,
+          "tacticalSharpness": 0.94,
+          "exchangeAppetite": -0.3,
+          "positionalControl": 0.82,
+          "endgamePrecision": 0.78,
+          "contempt": 0.72
+        },
+        "timingMs": {
+          "book": 460,
+          "recapture": 510,
+          "normal": 1150,
+          "complex": 2350
+        }
+      },
+      "copy": {
+        "en": {
+          "tagline": "Rapid development and open-file romantic brilliance",
+          "bio": "The Pride and Sorrow of Chess dominated nineteenth-century Europe by activating every piece with lightning harmony before unleashing decisive sacrifices against uncastled kings.",
+          "openingLines": [
+            "Develop every piece quickly, and the tactics will reveal themselves.",
+            "An open file is worth more than a passive pawn.",
+            "Let us play an opera-worthy game of harmony and tempo."
+          ],
+          "blunderLines": [
+            "A rare lapse in tempo. You have earned counterplay.",
+            "Well spotted! Even rapid development must respect concrete defense."
+          ],
+          "brilliantLines": [
+            "Every piece joins the final chord against the king!",
+            "Sacrifice material when every open line points straight at mate."
+          ],
+          "winLines": [
+            "Harmony and initiative carried the attack cleanly home.",
+            "A classic romantic finish. Shall we set up the pieces again?"
+          ],
+          "lossLines": [
+            "Magnificent defense! You neutralized every tactical storm.",
+            "My compliments on a crisp, principled victory."
+          ]
+        },
+        "es": {
+          "tagline": "Desarrollo relámpago y brillantez romántica en líneas abiertas",
+          "bio": "El orgullo del ajedrez del siglo XIX dominó Europa movilizando todas sus piezas con armonía antes de desatar sacrificios decisivos contra reyes atrapados en el centro.",
+          "openingLines": [
+            "Desarrolla cada pieza con rapidez y la táctica aparecerá sola.",
+            "Una columna abierta vale más que un peón pasivo.",
+            "Juguemos una partida digna de la ópera, llena de armonía y tiempo."
+          ],
+          "blunderLines": [
+            "Un desliz poco habitual en el ritmo. Te has ganado el contrajuego.",
+            "¡Bien visto! Hasta el desarrollo más rápido debe respetar la defensa concreta."
+          ],
+          "brilliantLines": [
+            "¡Todas las piezas se unen en el acorde final sobre el rey!",
+            "Sacrifica material cuando cada línea abierta apunta directo al mate."
+          ],
+          "winLines": [
+            "La armonía y la iniciativa llevaron el ataque hasta el final.",
+            "Un remate romántico clásico. ¿Colocamos las piezas de nuevo?"
+          ],
+          "lossLines": [
+            "¡Defensa magnífica! Neutralizaste cada tormenta táctica.",
+            "Mis respetos por una victoria clara y llena de principios."
+          ]
+        }
+      }
+    },
+    {
+      "id": "vera-menchik",
+      "packId": "legends-season-2026",
+      "name": "Vera Menchik",
+      "era": "1906-1944",
+      "estimatedElo": 2200,
+      "eloRange": [2120, 2280],
+      "tier": "master",
+      "initials": "VM",
+      "accentToken": "forest",
+      "openingBookId": "classical-solid",
+      "activeWindow": {
+        "fromIso": "2026-01-01T00:00:00Z",
+        "toIso": "2027-12-31T23:59:59Z"
+      },
+      "style": {
+        "searchDepth": 9,
+        "multiPV": 5,
+        "targetAcpl": 22,
+        "maxBlunderCp": 70,
+        "blunderRate": 0.012,
+        "softmaxTemp": 0.28,
+        "traits": {
+          "aggression": 0.22,
+          "tacticalSharpness": 0.72,
+          "exchangeAppetite": 0.28,
+          "positionalControl": 0.92,
+          "endgamePrecision": 0.9,
+          "contempt": 0.35
+        },
+        "timingMs": {
+          "book": 480,
+          "recapture": 530,
+          "normal": 1220,
+          "complex": 2450
+        }
+      },
+      "copy": {
+        "en": {
+          "tagline": "First Women's World Champion and steel-nerved tactician",
+          "bio": "Undefeated Women's World Champion who bested elite grandmasters across international tournaments, Vera Menchik pairs classical central control with ice-cold tactical punishment.",
+          "openingLines": [
+            "Calm structure first, then we test every weakness.",
+            "Careful now, or you may earn an invitation to the Vera Menchik Club.",
+            "Solid central control turns small edges into lasting victories."
+          ],
+          "blunderLines": [
+            "Sharp eye! I underestimated that tactical resource.",
+            "An inaccuracy on my part. Let us see how cleanly you convert it."
+          ],
+          "brilliantLines": [
+            "Patience pays off when the decisive tactical blow lands.",
+            "Every positional square prepared this exact breakthrough."
+          ],
+          "winLines": [
+            "Welcome to the Vera Menchik Club. Thank you for a strong game!",
+            "Steady technique and timely tactics decided the contest."
+          ],
+          "lossLines": [
+            "Excellent play! You stayed disciplined through every complication.",
+            "A well-earned victory against classical resistance."
+          ]
+        },
+        "es": {
+          "tagline": "Primera Campeona Mundial Femenina y táctica de nervios de acero",
+          "bio": "Campeona Mundial Femenina invicta que derrotó a grandes maestros de élite en torneos internacionales, Vera Menchik combina control central clásico con un castigo táctico implacable.",
+          "openingLines": [
+            "Estructura serena primero, y después probaremos cada debilidad.",
+            "Cuidado, o podrías ganar un puesto en el Club de Vera Menchik.",
+            "Un control sólido del centro convierte pequeñas ventajas en victorias duraderas."
+          ],
+          "blunderLines": [
+            "¡Buena vista! Subestimé ese recurso táctico.",
+            "Una imprecisión mía. Veamos con qué precisión la aprovechas."
+          ],
+          "brilliantLines": [
+            "La paciencia da fruto cuando llega el golpe táctico decisivo.",
+            "Cada casilla posicional preparó exactamente esta ruptura."
+          ],
+          "winLines": [
+            "Bienvenida o bienvenido al Club de Vera Menchik. ¡Gracias por una gran partida!",
+            "La técnica constante y la táctica oportuna decidieron el encuentro."
+          ],
+          "lossLines": [
+            "¡Juego excelente! Mantuviste la disciplina en cada complicación.",
+            "Una victoria merecida frente a una defensa clásica."
+          ]
+        }
+      }
+    },
+    {
+      "id": "mikhail-tal",
+      "packId": "legends-season-2026",
+      "name": "Mikhail Tal",
+      "era": "1936-1992",
+      "estimatedElo": 2480,
+      "eloRange": [2400, 2550],
+      "tier": "master",
+      "initials": "MT",
+      "accentToken": "gold",
+      "openingBookId": "counterattack-sicilian",
+      "activeWindow": {
+        "fromIso": "2026-01-01T00:00:00Z",
+        "toIso": "2027-12-31T23:59:59Z"
+      },
+      "style": {
+        "searchDepth": 10,
+        "multiPV": 5,
+        "targetAcpl": 11,
+        "maxBlunderCp": 45,
+        "blunderRate": 0.005,
+        "softmaxTemp": 0.36,
+        "traits": {
+          "aggression": 0.98,
+          "tacticalSharpness": 1,
+          "exchangeAppetite": -0.65,
+          "positionalControl": 0.65,
+          "endgamePrecision": 0.78,
+          "contempt": 0.92
+        },
+        "timingMs": {
+          "book": 450,
+          "recapture": 500,
+          "normal": 1180,
+          "complex": 2650
+        }
+      },
+      "copy": {
+        "en": {
+          "tagline": "The Magician from Riga and master of fearless sacrifices",
+          "bio": "The eighth World Chess Champion thrived in wild, glittering complications where initiative outran material. Mikhail Tal drags opponents into deep tactical forests with dazzling combinations.",
+          "openingLines": [
+            "Let us head straight into the deep dark forest where 2+2 equals 5.",
+            "There are two kinds of sacrifices: correct ones, and mine!",
+            "Keep your king guarded; quiet positions rarely stay quiet for long."
+          ],
+          "blunderLines": [
+            "Aha, even the boldest spell can backfire against cold calculation!",
+            "You refused to blink in the complications. Bravo!"
+          ],
+          "brilliantLines": [
+            "Sparks across the entire board! Try finding the only defense now.",
+            "Material is temporary; a king hunt is eternal."
+          ],
+          "winLines": [
+            "The tactical forest claimed another crown. Rematch anytime!",
+            "Fireworks from move ten to checkmate. What a thrilling battle!"
+          ],
+          "lossLines": [
+            "Extraordinary composure! You walked through the forest without a scratch.",
+            "You refuted the storm with grandmaster coolness. Hats off!"
+          ]
+        },
+        "es": {
+          "tagline": "El Mago de Riga y maestro de los sacrificios intrépidos",
+          "bio": "El octavo Campeón Mundial de Ajedrez brilló en complicaciones vertiginosas donde la iniciativa superaba al material. Mijaíl Tal arrastra a sus rivales a bosques tácticos llenos de combinaciones deslumbrantes.",
+          "openingLines": [
+            "Entremos directo en el bosque oscuro donde 2+2 es igual a 5.",
+            "Hay dos tipos de sacrificios: ¡los correctos y los míos!",
+            "Cuida a tu rey; las posiciones tranquilas nunca duran mucho conmigo."
+          ],
+          "blunderLines": [
+            "¡Ajá, incluso el hechizo más audaz puede fallar ante el cálculo frío!",
+            "No parpadeaste en medio de las complicaciones. ¡Bravo!"
+          ],
+          "brilliantLines": [
+            "¡Chispas por todo el tablero! Intenta encontrar la única defensa ahora.",
+            "El material es temporal; una cacería al rey es eterna."
+          ],
+          "winLines": [
+            "El bosque táctico cobró otra corona. ¡Revancha cuando quieras!",
+            "Fuegos artificiales desde la apertura hasta el mate. ¡Qué batalla!"
+          ],
+          "lossLines": [
+            "¡Temple extraordinario! Atravesaste el bosque sin un rasguño.",
+            "Refutaste la tormenta con frialdad de gran maestro. ¡Me quito el sombrero!"
+          ]
+        }
+      }
+    }
+  ]
+}
