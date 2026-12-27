@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-26T00:00:00Z",
+  "packs": [
+    {
+      "id": "legends-season-2026",
+      "version": "1.0.0",
+      "url": "/packs/legends-season.json",
+      "name": {
+        "en": "Grandmaster Legends Season",
+        "es": "Temporada de Leyendas"
+      },
+      "description": {
+        "en": "Guest historical masters bringing romantic open-file attacks, classical precision, and fearless tactical sacrifices.",
+        "es": "Maestros históricos invitados con ataques románticos, precisión clásica y sacrificios tácticos audaces."
+      },
+      "accentToken": "gold",
+      "activeWindow": {
+        "fromIso": "2026-01-01T00:00:00Z",
+        "toIso": "2027-12-31T23:59:59Z"
+      },
+      "botCount": 3
+    }
+  ]
+}

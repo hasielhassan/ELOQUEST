@@ -40,6 +40,8 @@ export interface AnalyzeOptions {
   multiPV?: number;
   elo?: number; // When set, configures UCI_LimitStrength + UCI_Elo
   skillLevel?: number; // 0..20
+  /** Enable Stockfish UCI_Chess960 mode for Fischer Random positions (defaults to false). */
+  chess960?: boolean;
   onUpdate?: (lines: EngineLine[], depth: number) => void;
 }
 
@@ -68,9 +70,14 @@ class StockfishClient {
   private processingQueue = false;
   private activeRequest: ActiveRequest | null = null;
   private readyResolver: (() => void) | null = null;
+  private uciChess960 = false;
 
   getStatus(): EngineStatus {
     return this.status;
+  }
+
+  isChess960Mode(): boolean {
+    return this.uciChess960;
   }
 
   subscribeStatus(listener: (status: EngineStatus) => void): () => void {
@@ -110,6 +117,7 @@ class StockfishClient {
           }
         }
         this.initPromise = null;
+        this.uciChess960 = false;
         this.setStatus('error');
         reject(err);
       };
@@ -122,6 +130,7 @@ class StockfishClient {
         const workerUrl = getStockfishWorkerUrl();
         worker = new Worker(workerUrl);
         this.worker = worker;
+        this.uciChess960 = false;
 
         let uciReady = false;
         bootTimeout = setTimeout(() => {
@@ -254,6 +263,12 @@ class StockfishClient {
 
           const turn: PieceColor = getTurnFromFen(options.fen);
           const multiPV = clampEngineMultiPV(options.multiPV);
+          const wantChess960 = Boolean(options.chess960);
+
+          if (wantChess960 !== this.uciChess960) {
+            this.send(`setoption name UCI_Chess960 value ${wantChess960 ? 'true' : 'false'}`);
+            this.uciChess960 = wantChess960;
+          }
 
           this.send(`setoption name MultiPV value ${multiPV}`);
 
@@ -318,22 +333,40 @@ class StockfishClient {
   }
 
   /**
+   * Alias for `analyze` supporting optional `chess960` mode.
+   */
+  analyzePosition(options: AnalyzeOptions): Promise<EngineAnalysisResult> {
+    return this.analyze(options);
+  }
+
+  /**
    * Computes a calibrated bot reply for a target ELO (600..2400).
    */
-  async getBotMove(fen: string, targetElo: number): Promise<EngineAnalysisResult> {
+  async getBotMove(
+    fen: string,
+    targetElo: number,
+    options?: { chess960?: boolean },
+  ): Promise<EngineAnalysisResult> {
+    const chess960 = options?.chess960;
     if (targetElo <= 700) {
-      return this.analyze({ fen, depth: 2, elo: targetElo, skillLevel: 0, multiPV: 1 });
+      return this.analyze({ fen, depth: 2, elo: targetElo, skillLevel: 0, multiPV: 1, chess960 });
     }
     if (targetElo <= 1050) {
-      return this.analyze({ fen, depth: 4, elo: targetElo, skillLevel: 3, multiPV: 1 });
+      return this.analyze({ fen, depth: 4, elo: targetElo, skillLevel: 3, multiPV: 1, chess960 });
     }
     if (targetElo <= 1450) {
-      return this.analyze({ fen, depth: 7, elo: Math.max(1320, targetElo), multiPV: 1 });
+      return this.analyze({
+        fen,
+        depth: 7,
+        elo: Math.max(1320, targetElo),
+        multiPV: 1,
+        chess960,
+      });
     }
     if (targetElo <= 1850) {
-      return this.analyze({ fen, depth: 10, elo: targetElo, multiPV: 1 });
+      return this.analyze({ fen, depth: 10, elo: targetElo, multiPV: 1, chess960 });
     }
-    return this.analyze({ fen, depth: 13, elo: targetElo, multiPV: 1 });
+    return this.analyze({ fen, depth: 13, elo: targetElo, multiPV: 1, chess960 });
   }
 
   newGame(): void {
@@ -359,6 +392,7 @@ class StockfishClient {
     this.worker?.terminate();
     this.worker = null;
     this.initPromise = null;
+    this.uciChess960 = false;
     this.setStatus('idle');
   }
 }

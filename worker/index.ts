@@ -8,8 +8,16 @@
 import type { Locale } from '../src/core/storage/types';
 import { handleApiRequest } from './api';
 import { handleLegalRoute } from './legal';
+import { MatchmakingQueue } from './matchmaking-queue';
 
 export { MatchRoom } from './match-room';
+export { MatchmakingQueue };
+
+declare global {
+  interface Env {
+    MATCHMAKING_QUEUE: DurableObjectNamespace<MatchmakingQueue>;
+  }
+}
 
 const RETENTION_MONTHS_MS = 18 * 30 * 24 * 60 * 60 * 1000; // ~18 months
 

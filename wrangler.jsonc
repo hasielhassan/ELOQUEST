@@ -55,6 +55,10 @@
       {
         "name": "MATCH_ROOM",
         "class_name": "MatchRoom"
+      },
+      {
+        "name": "MATCHMAKING_QUEUE",
+        "class_name": "MatchmakingQueue"
       }
     ]
   },
@@ -62,6 +66,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["MatchRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["MatchmakingQueue"]
     }
   ],
   "triggers": {

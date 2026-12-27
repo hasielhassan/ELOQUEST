@@ -7,28 +7,42 @@ import {
   Globe,
   Handshake,
   Link2,
+  Loader2,
   Microscope,
   RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
+  Shuffle,
   Wifi,
   WifiOff,
+  X,
+  Zap,
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
 import { MoveHistoryPanel } from './MoveHistoryPanel';
 import { PlayerStrip } from './PlayerStrip';
 import { soundEngine } from '../core/audio/SoundEngine';
+import { generateChess960Position } from '../core/chess/Chess960';
 import { ChessRules, STARTING_FEN } from '../core/chess/ChessRules';
 import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
-import { cloudService } from '../core/cloud/CloudService';
+import { cloudService, type CreatedRoomResponse } from '../core/cloud/CloudService';
+import {
+  computeSeekRatingWindow,
+  getSpeedBucket,
+  MatchmakingClient,
+  type MatchmakingSpeedBucket,
+  type MatchmakingStatus,
+  type MatchmakingVariant,
+} from '../core/cloud/MatchmakingClient';
 import {
   OnlineMatchClient,
   type OnlineConnectionStatus,
   type OnlineRoomEventPayload,
+  type OnlineRoomSnapshot,
   type OnlineSeat,
 } from '../core/cloud/OnlineMatchClient';
-import { t } from '../core/i18n/translations';
+import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type {
   AnalyzedMoveRecord,
   GameRecord,
@@ -58,7 +72,27 @@ const ONLINE_TIME_CONTROLS: TimeControlOption[] = [
 ];
 
 const DEFAULT_ONLINE_TC = ONLINE_TIME_CONTROLS[5]; // 10+0
+const MATCHMAKING_TIME_CONTROLS = ONLINE_TIME_CONTROLS.filter((tc) => tc.baseSeconds > 0);
+const DEFAULT_MM_TC = MATCHMAKING_TIME_CONTROLS[4]; // 5+0
 const LOW_CLOCK_TICK_THRESHOLD_MS = 20_000;
+
+const SPEED_BUCKET_LABEL_KEYS: Record<MatchmakingSpeedBucket, TranslationKey> = {
+  bullet: 'mmSpeedBullet',
+  blitz: 'mmSpeedBlitz',
+  rapid: 'mmSpeedRapid',
+};
+
+function formatElapsedTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+type ExtendedRoomSnapshot = OnlineRoomSnapshot & {
+  variant?: MatchmakingVariant;
+  initialFen?: string;
+};
 
 function formatOnlineTermination(termination: string | null | undefined, locale: Locale): string {
   const es = locale === 'es';
@@ -122,11 +156,25 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   const es = user.locale === 'es';
   const roomCodeInputId = useId();
   const [timeControl, setTimeControl] = useState<TimeControlOption>(DEFAULT_ONLINE_TC);
+  const [privateVariant, setPrivateVariant] = useState<MatchmakingVariant>('standard');
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('random');
   const [ratedToggle, setRatedToggle] = useState<boolean>(true);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [confirmAction, setConfirmAction] = useState<'resign' | 'leave' | null>(null);
+
+  // Public Matchmaking Queue state
+  const mmClientRef = useRef<MatchmakingClient | null>(null);
+  const [mmTimeControl, setMmTimeControl] = useState<TimeControlOption>(DEFAULT_MM_TC);
+  const [mmVariant, setMmVariant] = useState<MatchmakingVariant>('standard');
+  const [mmRatedToggle, setMmRatedToggle] = useState<boolean>(true);
+  const [mmStatus, setMmStatus] = useState<MatchmakingStatus | 'idle'>('idle');
+  const [mmQueueSize, setMmQueueSize] = useState<number | null>(null);
+  const [mmSpeedBucket, setMmSpeedBucket] = useState<MatchmakingSpeedBucket>(() =>
+    getSpeedBucket(DEFAULT_MM_TC.baseSeconds),
+  );
+  const [mmQueuedAt, setMmQueuedAt] = useState<number | null>(null);
+  const [mmNowMs, setMmNowMs] = useState<number>(() => Date.now());
 
   // Active online room state
   const clientRef = useRef<OnlineMatchClient | null>(null);
@@ -169,6 +217,16 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   }, []);
 
   const ratedEnabled = Boolean(cloudUser) && ratedToggle;
+  const mmRatedEnabled = Boolean(cloudUser) && mmRatedToggle;
+  const mmSearching = mmStatus === 'connecting' || mmStatus === 'searching';
+
+  const stopMatchmaking = useCallback(() => {
+    mmClientRef.current?.dispose();
+    mmClientRef.current = null;
+    setMmStatus('idle');
+    setMmQueuedAt(null);
+    setMmQueueSize(null);
+  }, []);
 
   const disconnectRoom = useCallback(() => {
     clientRef.current?.disconnect();
@@ -190,14 +248,24 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   useEffect(() => {
     return () => {
       clientRef.current?.disconnect();
+      mmClientRef.current?.dispose();
     };
   }, []);
+
+  useEffect(() => {
+    if (!mmSearching || !mmQueuedAt) return;
+    const timer = setInterval(() => {
+      setMmNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [mmSearching, mmQueuedAt]);
 
   const connectToRoom = useCallback(
     (code: string) => {
       const clean = code.trim().toUpperCase();
       if (!clean) return;
 
+      stopMatchmaking();
       disconnectRoom();
       const baseInvite = `${window.location.origin}${getPlayRoomHref(clean, user.locale)}`;
       setInviteUrl(baseInvite);
@@ -339,6 +407,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       pushToast,
       recordGameResult,
       refreshCloudSession,
+      stopMatchmaking,
       updatePremove,
       user.locale,
       user.name,
@@ -395,17 +464,107 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     return () => clearInterval(timer);
   }, [fastClockTick]);
 
+  const handleStartQuickMatch = () => {
+    stopMatchmaking();
+    const now = Date.now();
+    const bucket = getSpeedBucket(mmTimeControl.baseSeconds);
+    setMmSpeedBucket(bucket);
+    setMmQueuedAt(now);
+    setMmNowMs(now);
+    setMmQueueSize(null);
+    setMmStatus('connecting');
+    soundEngine.play('click');
+
+    const mmClient = new MatchmakingClient({
+      onStatus: (status, info) => {
+        if (info?.speedBucket) setMmSpeedBucket(info.speedBucket);
+        if (typeof info?.queueSize === 'number') setMmQueueSize(info.queueSize);
+        if (status === 'error') {
+          setMmStatus('idle');
+          setMmQueuedAt(null);
+          pushToast(info?.message || t(user.locale, 'mmErrorToast'), 'error');
+        } else if (status === 'cancelled') {
+          setMmStatus('idle');
+          setMmQueuedAt(null);
+        } else {
+          setMmStatus(status);
+        }
+      },
+      onMatched: (payload) => {
+        soundEngine.play('victory');
+        pushToast(
+          tf(user.locale, 'mmMatchedToast', {
+            opponent: payload.opponentName,
+            elo: payload.opponentElo,
+          }),
+          'xp',
+        );
+        connectToRoom(payload.roomCode);
+      },
+    });
+    mmClientRef.current = mmClient;
+    mmClient.startSeek({
+      baseSeconds: mmTimeControl.baseSeconds,
+      incrementSeconds: mmTimeControl.incrementSeconds,
+      rated: mmRatedEnabled,
+      variant: mmVariant,
+      playerName: cloudUser?.displayName || user.name || 'Player',
+      rating: cloudUser?.pvpElo ?? user.elo,
+      rd: cloudUser?.pvpRd ?? user.ratingDeviation,
+    });
+  };
+
+  const handleCancelQuickMatch = () => {
+    soundEngine.play('click');
+    mmClientRef.current?.cancelSeek();
+    mmClientRef.current = null;
+    setMmStatus('idle');
+    setMmQueuedAt(null);
+    setMmQueueSize(null);
+  };
+
   const handleCreateRoom = async () => {
     setBusy(true);
     try {
-      const created = await cloudService.createOnlineRoom({
-        timeControlLabel: timeControl.label,
-        baseSeconds: timeControl.baseSeconds,
-        incrementSeconds: timeControl.incrementSeconds,
-        hostColorPref: sidePref,
-        rated: ratedEnabled,
-        guestName: cloudUser?.displayName || user.name || 'Player',
-      });
+      let created: CreatedRoomResponse | null = null;
+      const guestName = cloudUser?.displayName || user.name || 'Player';
+      if (privateVariant === 'chess960') {
+        const pos = generateChess960Position();
+        try {
+          const res = await fetch('/api/rooms', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              timeControlLabel: timeControl.label,
+              baseSeconds: timeControl.baseSeconds,
+              incrementSeconds: timeControl.incrementSeconds,
+              hostColorPref: sidePref,
+              rated: ratedEnabled,
+              guestName,
+              variant: 'chess960',
+              initialFen: pos.fen,
+            }),
+          });
+          if (res.ok) {
+            created = (await res.json()) as CreatedRoomResponse;
+          }
+        } catch {
+          created = null;
+        }
+      } else {
+        created = await cloudService.createOnlineRoom({
+          timeControlLabel: timeControl.label,
+          baseSeconds: timeControl.baseSeconds,
+          incrementSeconds: timeControl.incrementSeconds,
+          hostColorPref: sidePref,
+          rated: ratedEnabled,
+          guestName,
+        });
+      }
       if (!created) {
         pushToast(
           es
@@ -471,8 +630,10 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     handleCopyInvite();
   };
 
-  const room = roomEvent?.room ?? null;
+  const room: ExtendedRoomSnapshot | null = (roomEvent?.room as ExtendedRoomSnapshot | undefined) ?? null;
   const yourRole = roomEvent?.yourRole ?? 'spectator';
+  const roomInitialFen = room?.initialFen || STARTING_FEN;
+  const roomVariant: MatchmakingVariant = room?.variant === 'chess960' ? 'chess960' : 'standard';
 
   const moveRecords: AnalyzedMoveRecord[] = useMemo(() => {
     if (!room) return [];
@@ -488,7 +649,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
   const displayedFen =
     !room || viewPly === 0
-      ? STARTING_FEN
+      ? roomInitialFen
       : room.moves[viewPly - 1]?.fenAfter ?? room.fen;
 
   const displayedLastMove =
@@ -559,212 +720,420 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   // ==================== VIEW 1: ONLINE LOBBY SETUP ====================
   if (!room) {
     const onlineAvailable = pwa.isOnline && cloudConfig?.multiplayerEnabled !== false;
+    const effectiveRd = cloudUser?.pvpRd ?? user.ratingDeviation;
+    const mmElapsedSec = mmQueuedAt ? Math.max(0, Math.floor((mmNowMs - mmQueuedAt) / 1000)) : 0;
+    const mmWindow = mmQueuedAt
+      ? computeSeekRatingWindow({ queuedAt: mmQueuedAt, rd: effectiveRd }, mmNowMs)
+      : 75;
 
     return (
-      <div className="eq-grid-12">
-        <div className="eq-col-7 eq-card eq-stack">
-          <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <div className="eq-row" style={{ gap: 8 }}>
-              <Globe size={20} color="var(--text-accent)" aria-hidden="true" />
-              <h2 style={{ fontSize: '1.2rem' }}>
-                {es ? 'Partida en línea con un amigo' : 'Play online with a friend'}
-              </h2>
+      <div className="eq-stack">
+        {/* Quick Match (Public Matchmaking Queue) */}
+        <section
+          className="eq-card eq-matchmaking-panel eq-stack"
+          aria-label={t(user.locale, 'mmTitle')}
+        >
+          <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <div className="eq-row" style={{ gap: 8 }}>
+                <Zap size={19} color="var(--text-accent)" aria-hidden="true" />
+                <h2 style={{ fontSize: '1.2rem', margin: 0 }}>{t(user.locale, 'mmTitle')}</h2>
+                <span className="eq-badge eq-badge--forest">
+                  {tf(user.locale, 'mmQueuePool', {
+                    bucket: t(user.locale, SPEED_BUCKET_LABEL_KEYS[mmSpeedBucket]),
+                  })}
+                </span>
+              </div>
+              <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                {t(user.locale, 'mmSubtitle')}
+              </p>
             </div>
-            <span className="eq-badge eq-badge--forest">
-              <ShieldCheck size={13} aria-hidden="true" />
-              {es ? 'Partida cifrada en vivo' : 'Encrypted live match'}
+            <span className="eq-badge eq-badge--gold eq-mono">
+              {cloudUser ? `PvP ${cloudUser.pvpElo}` : `Elo ${user.elo}`}
             </span>
           </div>
 
-          <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-            {es
-              ? 'Crea una sala instantánea y comparte el enlace con un amigo. Jugadas, relojes y privacidad de IP gestionados en tiempo real en el borde, incluso en datos móviles.'
-              : 'Create an instant match room and share the invite link with a friend. Authoritative moves, Fischer clocks, and IP privacy over encrypted WebSockets, even on mobile data or school Wi-Fi.'}
-          </p>
-
-          {!onlineAvailable && (
+          {mmSearching ? (
             <div
-              className="eq-card eq-card--subtle eq-row"
+              className="eq-matchmaking-searching"
               role="status"
               aria-live="polite"
-              style={{
-                padding: 12,
-                gap: 10,
-                background: 'var(--bg-warning-subtle)',
-                border: '1px solid var(--text-warning)',
-              }}
             >
-              <WifiOff size={18} color="var(--text-warning)" aria-hidden="true" />
-              <span style={{ fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                {es
-                  ? 'Modo sin conexión o despliegue estático detectado. Las partidas contra Stockfish 19 y dos jugadores locales siguen disponibles.'
-                  : 'Offline mode or static-only host detected. Stockfish 19 AI and local pass and play remain fully available.'}
+              <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div className="eq-row" style={{ gap: 10 }}>
+                  <Loader2
+                    size={20}
+                    color="var(--text-accent)"
+                    className="eq-spin"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <strong style={{ fontSize: '0.94rem', color: 'var(--text-primary)' }}>
+                      {mmStatus === 'connecting'
+                        ? t(user.locale, 'mmConnecting')
+                        : t(user.locale, 'mmSearching')}
+                    </strong>
+                    <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                      <span className="eq-badge eq-badge--forest eq-mono">
+                        {mmTimeControl.label}
+                      </span>
+                      <span className="eq-badge eq-badge--gold">
+                        {mmVariant === 'chess960'
+                          ? t(user.locale, 'mmVariantChess960')
+                          : t(user.locale, 'mmVariantStandard')}
+                      </span>
+                      <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        {tf(user.locale, 'mmElapsedTime', {
+                          time: formatElapsedTime(mmElapsedSec),
+                        })}
+                      </span>
+                      <span className="eq-mono" style={{ fontSize: '0.78rem', color: 'var(--text-accent)', fontWeight: 700 }}>
+                        {tf(user.locale, 'mmRatingWindow', { window: mmWindow })}
+                      </span>
+                      {typeof mmQueueSize === 'number' && mmQueueSize > 0 && (
+                        <span className="eq-mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                          {tf(user.locale, 'mmQueuePlayers', { count: mmQueueSize })}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--outline eq-btn--sm"
+                  onClick={handleCancelQuickMatch}
+                >
+                  <X size={14} aria-hidden="true" />
+                  {t(user.locale, 'mmCancelSearch')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div>
+                <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                  {t(user.locale, 'arenaTimeControlLabel')}
+                </div>
+                <div className="eq-wrap-pills">
+                  {MATCHMAKING_TIME_CONTROLS.map((tc) => (
+                    <button
+                      key={tc.id}
+                      type="button"
+                      aria-pressed={mmTimeControl.id === tc.id}
+                      className={`eq-pill ${mmTimeControl.id === tc.id ? 'eq-pill--active' : ''}`}
+                      onClick={() => {
+                        setMmTimeControl(tc);
+                        setMmSpeedBucket(getSpeedBucket(tc.baseSeconds));
+                        soundEngine.play('click');
+                      }}
+                    >
+                      <Clock size={14} aria-hidden="true" />
+                      {tc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                    {t(user.locale, 'mmVariantLabel')}
+                  </div>
+                  <div
+                    className="eq-row"
+                    style={{ gap: 8, flexWrap: 'wrap' }}
+                    role="group"
+                    aria-label={t(user.locale, 'mmVariantLabel')}
+                  >
+                    {(['standard', 'chess960'] as const).map((variantOption) => (
+                      <button
+                        key={variantOption}
+                        type="button"
+                        aria-pressed={mmVariant === variantOption}
+                        className={`eq-pill ${mmVariant === variantOption ? 'eq-pill--active' : ''}`}
+                        onClick={() => {
+                          setMmVariant(variantOption);
+                          soundEngine.play('click');
+                        }}
+                      >
+                        {variantOption === 'chess960' && <Shuffle size={13} aria-hidden="true" />}
+                        {variantOption === 'chess960'
+                          ? t(user.locale, 'mmVariantChess960')
+                          : t(user.locale, 'mmVariantStandard')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label
+                  className={`eq-switch ${!cloudUser ? 'eq-switch--disabled' : ''}`}
+                  style={{ paddingTop: 12 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={mmRatedEnabled}
+                    disabled={!cloudUser}
+                    onChange={(e) => setMmRatedToggle(e.target.checked)}
+                  />
+                  <span className="eq-switch-track" aria-hidden="true" />
+                  <span>
+                    {mmRatedEnabled
+                      ? t(user.locale, 'mmRatedLabel')
+                      : t(user.locale, 'mmCasualLabel')}
+                  </span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                className="eq-btn eq-btn--coral eq-btn--lg eq-btn--full"
+                disabled={!onlineAvailable}
+                onClick={handleStartQuickMatch}
+              >
+                <Zap size={18} aria-hidden="true" />
+                {t(user.locale, 'mmFindOpponent')}
+              </button>
+            </>
+          )}
+        </section>
+
+        {/* Private Invite Room & Join by Code */}
+        <div className="eq-grid-12">
+          <div className="eq-col-7 eq-card eq-stack">
+            <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <div className="eq-row" style={{ gap: 8 }}>
+                <Globe size={20} color="var(--text-accent)" aria-hidden="true" />
+                <h2 style={{ fontSize: '1.2rem' }}>
+                  {t(user.locale, 'mmPrivateRoomTitle')}
+                </h2>
+              </div>
+              <span className="eq-badge eq-badge--forest">
+                <ShieldCheck size={13} aria-hidden="true" />
+                {es ? 'Partida cifrada en vivo' : 'Encrypted live match'}
               </span>
             </div>
-          )}
 
-          <div>
-            <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-              {t(user.locale, 'arenaTimeControlLabel')}
-            </div>
-            <div className="eq-wrap-pills">
-              {ONLINE_TIME_CONTROLS.map((tc) => (
-                <button
-                  key={tc.id}
-                  type="button"
-                  aria-pressed={timeControl.id === tc.id}
-                  className={`eq-pill ${timeControl.id === tc.id ? 'eq-pill--active' : ''}`}
-                  onClick={() => {
-                    setTimeControl(tc);
-                    soundEngine.play('click');
-                  }}
-                >
-                  <Clock size={14} aria-hidden="true" />
-                  {tc.id === '0+0' ? t(user.locale, 'unlimited') : tc.label}
-                </button>
-              ))}
-            </div>
-          </div>
+            <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+              {es
+                ? 'Crea una sala instantánea y comparte el enlace con un amigo. Jugadas, relojes y privacidad de IP gestionados en tiempo real en el borde, incluso en datos móviles.'
+                : 'Create an instant match room and share the invite link with a friend. Authoritative moves, Fischer clocks, and IP privacy over encrypted WebSockets, even on mobile data or school Wi-Fi.'}
+            </p>
 
-          <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+            {!onlineAvailable && (
+              <div
+                className="eq-card eq-card--subtle eq-row"
+                role="status"
+                aria-live="polite"
+                style={{
+                  padding: 12,
+                  gap: 10,
+                  background: 'var(--bg-warning-subtle)',
+                  border: '1px solid var(--text-warning)',
+                }}
+              >
+                <WifiOff size={18} color="var(--text-warning)" aria-hidden="true" />
+                <span style={{ fontSize: '0.82rem', color: 'var(--text-primary)' }}>
+                  {es
+                    ? 'Modo sin conexión o despliegue estático detectado. Las partidas contra Stockfish 19 y dos jugadores locales siguen disponibles.'
+                    : 'Offline mode or static-only host detected. Stockfish 19 AI and local pass and play remain fully available.'}
+                </span>
+              </div>
+            )}
+
             <div>
               <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
-                {t(user.locale, 'arenaColorLabel')}
+                {t(user.locale, 'arenaTimeControlLabel')}
               </div>
-              <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                {(['w', 'b', 'random'] as const).map((side) => (
+              <div className="eq-wrap-pills">
+                {ONLINE_TIME_CONTROLS.map((tc) => (
                   <button
-                    key={side}
+                    key={tc.id}
                     type="button"
-                    aria-pressed={sidePref === side}
-                    className={`eq-pill ${sidePref === side ? 'eq-pill--active' : ''}`}
-                    onClick={() => setSidePref(side)}
+                    aria-pressed={timeControl.id === tc.id}
+                    className={`eq-pill ${timeControl.id === tc.id ? 'eq-pill--active' : ''}`}
+                    onClick={() => {
+                      setTimeControl(tc);
+                      soundEngine.play('click');
+                    }}
                   >
-                    {side === 'w'
-                      ? t(user.locale, 'white')
-                      : side === 'b'
-                        ? t(user.locale, 'black')
-                        : t(user.locale, 'random')}
+                    <Clock size={14} aria-hidden="true" />
+                    {tc.id === '0+0' ? t(user.locale, 'unlimited') : tc.label}
                   </button>
                 ))}
               </div>
             </div>
 
-            <label
-              className={`eq-switch ${!cloudUser ? 'eq-switch--disabled' : ''}`}
-              style={{ paddingTop: 12 }}
-            >
-              <input
-                type="checkbox"
-                checked={ratedEnabled}
-                disabled={!cloudUser}
-                onChange={(e) => setRatedToggle(e.target.checked)}
-              />
-              <span className="eq-switch-track" aria-hidden="true" />
-              <span>
-                {es
-                  ? 'Partida PvP clasificatoria (Elo verificado)'
-                  : 'Rated PvP match (verified Elo)'}
-              </span>
-            </label>
-          </div>
-
-          {!cloudUser && (
-            <div
-              className="eq-card eq-card--subtle eq-row-between"
-              style={{ padding: '10px 14px', flexWrap: 'wrap', gap: 10 }}
-            >
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                {es
-                  ? 'Juega al instante como invitado en partidas amistosas. Inicia sesión con Google para activar Elo PvP verificado.'
-                  : 'Play right away as a guest in casual rooms. Optionally sign in with Google to enable server-verified PvP Elo.'}
-              </span>
-              {cloudConfig?.googleAuthEnabled && (
-                <button
-                  type="button"
-                  className="eq-btn eq-btn--outline eq-btn--sm"
-                  onClick={() => startGoogleSignIn()}
-                >
-                  {t(user.locale, 'profileCloudSignIn')}
-                </button>
-              )}
+            <div>
+              <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                {t(user.locale, 'mmVariantLabel')}
+              </div>
+              <div
+                className="eq-row"
+                style={{ gap: 8, flexWrap: 'wrap' }}
+                role="group"
+                aria-label={t(user.locale, 'mmVariantLabel')}
+              >
+                {(['standard', 'chess960'] as const).map((variantOption) => (
+                  <button
+                    key={variantOption}
+                    type="button"
+                    aria-pressed={privateVariant === variantOption}
+                    className={`eq-pill ${privateVariant === variantOption ? 'eq-pill--active' : ''}`}
+                    onClick={() => {
+                      setPrivateVariant(variantOption);
+                      soundEngine.play('click');
+                    }}
+                  >
+                    {variantOption === 'chess960' && <Shuffle size={13} aria-hidden="true" />}
+                    {variantOption === 'chess960'
+                      ? t(user.locale, 'mmVariantChess960')
+                      : t(user.locale, 'mmVariantStandard')}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
 
-          <button
-            type="button"
-            className="eq-btn eq-btn--primary eq-btn--lg eq-btn--full"
-            disabled={busy || !onlineAvailable}
-            onClick={() => void handleCreateRoom()}
-          >
-            <Link2 size={18} aria-hidden="true" />
-            {busy
-              ? es
-                ? 'Creando sala…'
-                : 'Creating room…'
-              : t(user.locale, 'arenaOnlineCreateRoom')}
-          </button>
-        </div>
+            <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <div className="eq-display-kicker" style={{ marginBottom: 8 }}>
+                  {t(user.locale, 'arenaColorLabel')}
+                </div>
+                <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {(['w', 'b', 'random'] as const).map((side) => (
+                    <button
+                      key={side}
+                      type="button"
+                      aria-pressed={sidePref === side}
+                      className={`eq-pill ${sidePref === side ? 'eq-pill--active' : ''}`}
+                      onClick={() => setSidePref(side)}
+                    >
+                      {side === 'w'
+                        ? t(user.locale, 'white')
+                        : side === 'b'
+                          ? t(user.locale, 'black')
+                          : t(user.locale, 'random')}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-        {/* Right Card: Join Existing Room Code */}
-        <div
-          className="eq-col-5 eq-card eq-card--forest eq-stack"
-          style={{ justifyContent: 'space-between' }}
-        >
-          <div className="eq-stack-sm">
-            <div className="eq-display-kicker" style={{ color: 'var(--eq-gold-400)' }}>
-              {es ? '¿Tienes un código?' : 'Have an invite code?'}
+              <label
+                className={`eq-switch ${!cloudUser ? 'eq-switch--disabled' : ''}`}
+                style={{ paddingTop: 12 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={ratedEnabled}
+                  disabled={!cloudUser}
+                  onChange={(e) => setRatedToggle(e.target.checked)}
+                />
+                <span className="eq-switch-track" aria-hidden="true" />
+                <span>
+                  {es
+                    ? 'Partida PvP clasificatoria (Elo verificado)'
+                    : 'Rated PvP match (verified Elo)'}
+                </span>
+              </label>
             </div>
-            <h2 style={{ fontSize: '1.3rem' }}>
-              {es ? 'Unirse a una sala' : 'Join a friend’s room'}
-            </h2>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-on-hero-muted)' }}>
-              {es
-                ? 'Ingresa el código de 6 caracteres o abre directamente el enlace compartido.'
-                : 'Enter the 6-character room code or open the invite link your friend sent you.'}
-            </p>
-          </div>
 
-          <div className="eq-stack-sm">
-            <label
-              htmlFor={roomCodeInputId}
-              style={{
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                color: 'var(--text-on-hero)',
-              }}
-            >
-              {t(user.locale, 'arenaOnlineRoomCode')}
-            </label>
-            <input
-              id={roomCodeInputId}
-              type="text"
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              value={joinCodeInput}
-              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().slice(0, 10))}
-              placeholder="K7M9Q2"
-              className="eq-input eq-mono"
-              style={{
-                fontSize: '1.1rem',
-                fontWeight: 700,
-                letterSpacing: '0.18em',
-                textAlign: 'center',
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleJoinRoom();
-              }}
-            />
+            {!cloudUser && (
+              <div
+                className="eq-card eq-card--subtle eq-row-between"
+                style={{ padding: '10px 14px', flexWrap: 'wrap', gap: 10 }}
+              >
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  {es
+                    ? 'Juega al instante como invitado en partidas amistosas. Inicia sesión con Google para activar Elo PvP verificado.'
+                    : 'Play right away as a guest in casual rooms. Optionally sign in with Google to enable server-verified PvP Elo.'}
+                </span>
+                {cloudConfig?.googleAuthEnabled && (
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    onClick={() => startGoogleSignIn()}
+                  >
+                    {t(user.locale, 'profileCloudSignIn')}
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
-              className="eq-btn eq-btn--hero-outline"
-              disabled={busy || joinCodeInput.trim().length < 4 || !onlineAvailable}
-              onClick={() => void handleJoinRoom()}
+              className="eq-btn eq-btn--primary eq-btn--lg eq-btn--full"
+              disabled={busy || !onlineAvailable}
+              onClick={() => void handleCreateRoom()}
             >
-              <span>{t(user.locale, 'arenaOnlineJoinRoom')}</span>
-              <Wifi size={18} aria-hidden="true" />
+              <Link2 size={18} aria-hidden="true" />
+              {busy
+                ? es
+                  ? 'Creando sala…'
+                  : 'Creating room…'
+                : t(user.locale, 'arenaOnlineCreateRoom')}
             </button>
+          </div>
+
+          {/* Right Card: Join Existing Room Code */}
+          <div
+            className="eq-col-5 eq-card eq-card--forest eq-stack"
+            style={{ justifyContent: 'space-between' }}
+          >
+            <div className="eq-stack-sm">
+              <div className="eq-display-kicker" style={{ color: 'var(--eq-gold-400)' }}>
+                {es ? '¿Tienes un código?' : 'Have an invite code?'}
+              </div>
+              <h2 style={{ fontSize: '1.3rem' }}>
+                {es ? 'Unirse a una sala' : 'Join a friend’s room'}
+              </h2>
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-on-hero-muted)' }}>
+                {es
+                  ? 'Ingresa el código de 6 caracteres o abre directamente el enlace compartido.'
+                  : 'Enter the 6-character room code or open the invite link your friend sent you.'}
+              </p>
+            </div>
+
+            <div className="eq-stack-sm">
+              <label
+                htmlFor={roomCodeInputId}
+                style={{
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  color: 'var(--text-on-hero)',
+                }}
+              >
+                {t(user.locale, 'arenaOnlineRoomCode')}
+              </label>
+              <input
+                id={roomCodeInputId}
+                type="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                value={joinCodeInput}
+                onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().slice(0, 10))}
+                placeholder="K7M9Q2"
+                className="eq-input eq-mono"
+                style={{
+                  fontSize: '1.1rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.18em',
+                  textAlign: 'center',
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleJoinRoom();
+                }}
+              />
+              <button
+                type="button"
+                className="eq-btn eq-btn--hero-outline"
+                disabled={busy || joinCodeInput.trim().length < 4 || !onlineAvailable}
+                onClick={() => void handleJoinRoom()}
+              >
+                <span>{t(user.locale, 'arenaOnlineJoinRoom')}</span>
+                <Wifi size={18} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -814,6 +1183,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                     {room.roomCode}
                   </span>
                   <span className="eq-badge eq-badge--gold">{room.timeControlLabel}</span>
+                  {roomVariant === 'chess960' && (
+                    <span className="eq-badge eq-badge--coral">
+                      <Shuffle size={12} aria-hidden="true" />
+                      {t(user.locale, 'chess960Label')}
+                    </span>
+                  )}
                   {room.ratedRequested && (
                     <span
                       className="eq-badge"
@@ -933,11 +1308,19 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 {room.roomCode}
               </span>
             </div>
-            <span className="eq-badge eq-badge--forest">
-              {room.ratedActive
-                ? t(user.locale, 'arenaOnlineRated')
-                : t(user.locale, 'arenaOnlineCasual')}
-            </span>
+            <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {roomVariant === 'chess960' && (
+                <span className="eq-badge eq-badge--gold">
+                  <Shuffle size={12} aria-hidden="true" />
+                  {t(user.locale, 'chess960Label')}
+                </span>
+              )}
+              <span className="eq-badge eq-badge--forest">
+                {room.ratedActive
+                  ? t(user.locale, 'arenaOnlineRated')
+                  : t(user.locale, 'arenaOnlineCasual')}
+              </span>
+            </div>
           </div>
 
           <div
