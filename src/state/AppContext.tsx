@@ -9,6 +9,12 @@ import React, {
 } from 'react';
 import { soundEngine } from '../core/audio/SoundEngine';
 import {
+  DEFAULT_VOICE_RATE,
+  VOICE_RATE_MAX,
+  VOICE_RATE_MIN,
+  webSpeechEngine,
+} from '../core/audio/WebSpeechEngine';
+import {
   cloudService,
   type CloudConfig,
   type CloudPlayerProfile,
@@ -34,6 +40,7 @@ import type {
   Locale,
   MethodologyId,
   UserState,
+  VoiceVerbosity,
 } from '../core/storage/types';
 import {
   DEFAULT_GLICKO2_VOLATILITY,
@@ -106,6 +113,10 @@ interface AppContextValue {
     solved: boolean,
   ) => { rating: number; delta: number };
   setPremoveEnabled: (enabled: boolean) => void;
+  setVoiceVerbosity: (verbosity: VoiceVerbosity) => void;
+  setVoiceRate: (rate: number) => void;
+  setBlindfoldMode: (enabled: boolean) => void;
+  setSelectedBotId: (botId: string) => void;
   recordPuzzleResult: (puzzleId: string, mistakes: number) => void;
   recordGameResult: (record: GameRecord) => void;
   setLocale: (locale: Locale) => void;
@@ -321,11 +332,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Apply resolved theme, dynamic theme-color meta, sound, language, and persistence
+  // Apply resolved theme, dynamic theme-color meta, sound, voice engine, language, and persistence
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.lang = user.locale;
     soundEngine.setEnabled(user.soundEnabled);
+    webSpeechEngine.setLocale(user.locale);
+    webSpeechEngine.setRate(user.voiceRate ?? DEFAULT_VOICE_RATE);
+    webSpeechEngine.setVerbosity(user.voiceVerbosity ?? 'off');
     saveUserState(user);
 
     const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
@@ -646,6 +660,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const setPremoveEnabled = useCallback((enabled: boolean) => {
     soundEngine.play('click');
     setUser((prev) => ({ ...prev, premoveEnabled: enabled }));
+  }, []);
+
+  const setVoiceVerbosity = useCallback((verbosity: VoiceVerbosity) => {
+    soundEngine.play('click');
+    if (verbosity === 'off') {
+      webSpeechEngine.stop();
+    } else {
+      webSpeechEngine.unlock();
+    }
+    webSpeechEngine.setVerbosity(verbosity);
+    setUser((prev) => ({ ...prev, voiceVerbosity: verbosity }));
+  }, []);
+
+  const setVoiceRate = useCallback((rate: number) => {
+    const clamped = Math.max(
+      VOICE_RATE_MIN,
+      Math.min(VOICE_RATE_MAX, Math.round(rate * 100) / 100),
+    );
+    webSpeechEngine.setRate(clamped);
+    setUser((prev) => ({ ...prev, voiceRate: clamped }));
+  }, []);
+
+  const setBlindfoldMode = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    if (enabled) {
+      webSpeechEngine.unlock();
+    }
+    setUser((prev) => ({ ...prev, blindfoldMode: enabled }));
+  }, []);
+
+  const setSelectedBotId = useCallback((botId: string) => {
+    const cleaned = botId.trim().toLowerCase();
+    if (!cleaned) return;
+    setUser((prev) => ({ ...prev, selectedBotId: cleaned }));
   }, []);
 
   const recordPuzzleResult = useCallback((puzzleId: string, mistakes: number) => {
@@ -1013,6 +1061,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       adjustElo,
       updatePuzzleRating,
       setPremoveEnabled,
+      setVoiceVerbosity,
+      setVoiceRate,
+      setBlindfoldMode,
+      setSelectedBotId,
       recordPuzzleResult,
       recordGameResult,
       setLocale,
@@ -1064,6 +1116,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       adjustElo,
       updatePuzzleRating,
       setPremoveEnabled,
+      setVoiceVerbosity,
+      setVoiceRate,
+      setBlindfoldMode,
+      setSelectedBotId,
       recordPuzzleResult,
       recordGameResult,
       setLocale,

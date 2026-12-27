@@ -99,6 +99,16 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           // Avoid duplicate manifest/icon precache entries and keep heavy images out of eager precache
           globPatterns: ['**/*.{js,css,html,woff2,wasm}'],
+          // Protect precache budget from future optional ML/TTS WASM runtimes, packs, and bot assets
+          // while keeping engine/stockfish-19-lite-single.wasm precached for instant offline play
+          globIgnores: [
+            '**/onnx*.wasm',
+            '**/ort-wasm*.wasm',
+            '**/kokoro*.wasm',
+            '**/piper*.wasm',
+            '**/packs/**',
+            '**/bots/**',
+          ],
           cleanupOutdatedCaches: true,
           navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [
@@ -126,6 +136,28 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 16,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+              },
+            },
+            {
+              urlPattern: /\/bots\//i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'eloquest-bot-assets',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
+                },
+              },
+            },
+            {
+              urlPattern: /\/packs\//i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'eloquest-packs',
+                expiration: {
+                  maxEntries: 40,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
               },
             },

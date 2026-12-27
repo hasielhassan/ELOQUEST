@@ -5,6 +5,7 @@
 export type Locale = 'en' | 'es';
 export type AppTheme = 'light' | 'dark' | 'system';
 export type BoardThemeId = 'forest' | 'walnut' | 'slate' | 'obsidian';
+export type VoiceVerbosity = 'off' | 'moves' | 'coach' | 'blindfold';
 export type PieceColor = 'w' | 'b';
 export type PromotionPiece = 'q' | 'r' | 'b' | 'n';
 export type AppRoute = 'home' | 'learn' | 'arena' | 'profile';
@@ -187,6 +188,14 @@ export interface UserState {
   showCoordinates: boolean;
   /** Whether client-side premoves are enabled during live/bot matches (default true). */
   premoveEnabled?: boolean;
+  /** Layer A voice coaching verbosity level (default 'off'). */
+  voiceVerbosity?: 'off' | 'moves' | 'coach' | 'blindfold';
+  /** Speech synthesis rate multiplier clamped to 0.75..1.5 (default 1.0). */
+  voiceRate?: number;
+  /** Visual blindfold board mode hiding piece glyphs while preserving coordinates & ARIA (default false). */
+  blindfoldMode?: boolean;
+  /** Last selected historical personality bot ID (default 'alan-turing'). */
+  selectedBotId?: string;
   elo: number;
   /** Glicko-2 rating deviation (RD). > 95 or < 5 AI games is treated as Provisional. */
   ratingDeviation: number;
