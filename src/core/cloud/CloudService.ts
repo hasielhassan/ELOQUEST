@@ -3,11 +3,15 @@
  * Always degrades gracefully to offline/local mode if the Worker is unreachable or static-only.
  */
 
+export type CloudRoomVariant = 'standard' | 'chess960' | 'fog_of_war';
+
 export interface CloudConfig {
   cloudEnabled: boolean;
   googleAuthEnabled: boolean;
   googleClientId: string | null;
   multiplayerEnabled: boolean;
+  dailyChessEnabled?: boolean;
+  coachAiAvailable?: boolean;
   privacyUrl: string;
   termsUrl: string;
 }
@@ -74,6 +78,8 @@ export interface CreatedRoomResponse {
   timeControlLabel: string;
   baseSeconds: number;
   incrementSeconds: number;
+  variant?: CloudRoomVariant;
+  initialFen?: string;
   ratedRequested: boolean;
   ratedActive: boolean;
 }
@@ -84,6 +90,8 @@ export interface PublicRoomInfo {
   timeControlLabel: string;
   baseSeconds: number;
   incrementSeconds: number;
+  variant?: CloudRoomVariant;
+  initialFen?: string;
   ratedRequested: boolean;
   ratedActive: boolean;
   white: {
@@ -235,6 +243,8 @@ export const cloudService = {
     hostColorPref: 'w' | 'b' | 'random';
     rated: boolean;
     guestName: string;
+    variant?: CloudRoomVariant;
+    initialFen?: string;
   }): Promise<CreatedRoomResponse | null> {
     const res = await fetchJsonSafe<CreatedRoomResponse>('/api/rooms', {
       method: 'POST',

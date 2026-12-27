@@ -243,6 +243,10 @@ export function createDefaultState(): UserState {
     blindfoldMode: false,
     selectedBotId: DEFAULT_BOT_ID,
     coachLlmEnabled: true,
+    maiaPriorEnabled: false,
+    webGpuLlmEnabled: false,
+    kokoroTtsEnabled: false,
+    workersAiSummaryEnabled: false,
     elo: 800,
     ratingDeviation: 240,
     puzzleRd: 150,
@@ -260,6 +264,7 @@ export function createDefaultState(): UserState {
     },
     completedNodes: [],
     completedPuzzles: [],
+    completedLessonIds: [],
     srsCards: {},
     puzzleRushBest: 0,
     gamesPlayed: 0,
@@ -335,6 +340,17 @@ export function loadUserState(): UserState {
         typeof parsed.coachLlmEnabled === 'boolean'
           ? parsed.coachLlmEnabled
           : defaults.coachLlmEnabled ?? true,
+      maiaPriorEnabled:
+        typeof parsed.maiaPriorEnabled === 'boolean' ? parsed.maiaPriorEnabled : false,
+      webGpuLlmEnabled:
+        typeof parsed.webGpuLlmEnabled === 'boolean' ? parsed.webGpuLlmEnabled : false,
+      kokoroTtsEnabled:
+        typeof parsed.kokoroTtsEnabled === 'boolean' ? parsed.kokoroTtsEnabled : false,
+      workersAiSummaryEnabled:
+        typeof parsed.workersAiSummaryEnabled === 'boolean'
+          ? parsed.workersAiSummaryEnabled
+          : false,
+      completedLessonIds: sanitizeStringArray(parsed.completedLessonIds, 100, 64),
       ratingDeviation: inferredRd,
       streak: streakState.streak,
       lastActiveDate: streakState.lastActiveDate,
@@ -456,6 +472,16 @@ export function parseImportedStateJson(raw: string): UserState | null {
         typeof candidate.coachLlmEnabled === 'boolean'
           ? candidate.coachLlmEnabled
           : defaults.coachLlmEnabled ?? true,
+      maiaPriorEnabled:
+        typeof candidate.maiaPriorEnabled === 'boolean' ? candidate.maiaPriorEnabled : false,
+      webGpuLlmEnabled:
+        typeof candidate.webGpuLlmEnabled === 'boolean' ? candidate.webGpuLlmEnabled : false,
+      kokoroTtsEnabled:
+        typeof candidate.kokoroTtsEnabled === 'boolean' ? candidate.kokoroTtsEnabled : false,
+      workersAiSummaryEnabled:
+        typeof candidate.workersAiSummaryEnabled === 'boolean'
+          ? candidate.workersAiSummaryEnabled
+          : false,
       elo,
       ratingDeviation: clampInt(candidate.ratingDeviation, 45, 350, defaults.ratingDeviation),
       puzzleRd: clampInt(candidate.puzzleRd, 45, 350, defaults.puzzleRd ?? 150),
@@ -492,6 +518,7 @@ export function parseImportedStateJson(raw: string): UserState | null {
       },
       completedNodes: sanitizeStringArray(candidate.completedNodes, 500, 64),
       completedPuzzles: sanitizeStringArray(candidate.completedPuzzles, 500, 64),
+      completedLessonIds: sanitizeStringArray(candidate.completedLessonIds, 100, 64),
       srsCards: sanitizeSrsCards(candidate.srsCards),
       puzzleRushBest: clampInt(candidate.puzzleRushBest, 0, 500, defaults.puzzleRushBest),
       gamesPlayed: clampInt(candidate.gamesPlayed, 0, 1_000_000, defaults.gamesPlayed),

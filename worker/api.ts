@@ -7,7 +7,9 @@ import {
   getSpeedBucket,
   type MatchmakingSpeedBucket,
 } from '../src/core/cloud/MatchmakingClient';
+import { handleCoachSummaryRequest } from './coach-ai';
 import { generateRoomCode } from './crypto';
+import { handleDailyChessRequest } from './daily-chess';
 import type { MatchVariant, RoomInfoDto } from './match-room';
 import {
   assertSameOrigin,
@@ -202,7 +204,7 @@ async function toPlayerDto(db: D1Database, row: PlayerRow): Promise<CloudPlayerD
   };
 }
 
-async function loadAuthenticatedPlayer(
+export async function getAuthenticatedPlayer(
   request: Request,
   env: Env,
 ): Promise<PlayerRow | null> {
@@ -217,6 +219,8 @@ async function loadAuthenticatedPlayer(
   }
   return row;
 }
+
+const loadAuthenticatedPlayer = getAuthenticatedPlayer;
 
 function clearSessionExtraHeaders(request: Request): Array<[string, string]> {
   return clearSessionCookieHeaders(request).map((cookie) => ['Set-Cookie', cookie]);
@@ -238,7 +242,7 @@ export async function handleApiRequest(
   const method = request.method.toUpperCase();
 
   // Enforce same-origin check on all state-mutating endpoints (CSRF protection)
-  if (method === 'POST' || method === 'PATCH' || method === 'DELETE') {
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
     if (!assertSameOrigin(request, env)) {
       return noStoreJson({ error: 'Cross-origin request rejected.' }, 403);
     }
@@ -253,6 +257,8 @@ export async function handleApiRequest(
         googleAuthEnabled,
         googleClientId: googleAuthEnabled ? env.GOOGLE_CLIENT_ID ?? null : null,
         multiplayerEnabled: true,
+        dailyChessEnabled: true,
+        coachAiAvailable: Boolean(env.AI && typeof env.AI.run === 'function'),
         privacyUrl: '/privacy',
         termsUrl: '/terms',
       },
@@ -497,8 +503,16 @@ export async function handleApiRequest(
       return noStoreJson({ ok: true }, 200, clearSessionExtraHeaders(request));
     }
 
-    // Foreign key cascades delete auth_identities and null out player refs in pvp_matches
+    // Foreign key cascades delete auth_identities and null out player refs in pvp_matches;
+    // also remove daily conditionals and anonymize daily correspondence seat refs.
     await env.DB.batch([
+      env.DB.prepare('DELETE FROM daily_conditionals WHERE player_id = ?').bind(player.id),
+      env.DB.prepare(
+        "UPDATE daily_games SET white_player_id = NULL, white_name = 'Deleted player' WHERE white_player_id = ?",
+      ).bind(player.id),
+      env.DB.prepare(
+        "UPDATE daily_games SET black_player_id = NULL, black_name = 'Deleted player' WHERE black_player_id = ?",
+      ).bind(player.id),
       env.DB.prepare('DELETE FROM auth_identities WHERE player_id = ?').bind(player.id),
       env.DB.prepare('DELETE FROM players WHERE id = ?').bind(player.id),
     ]);
@@ -643,7 +657,12 @@ export async function handleApiRequest(
 
     const hostColorPref: 'w' | 'b' | 'random' =
       body.hostColorPref === 'w' || body.hostColorPref === 'b' ? body.hostColorPref : 'random';
-    const variant: MatchVariant = body.variant === 'chess960' ? 'chess960' : 'standard';
+    const variant: MatchVariant =
+      body.variant === 'chess960'
+        ? 'chess960'
+        : body.variant === 'fog_of_war'
+          ? 'fog_of_war'
+          : 'standard';
 
     let initialFen: string | undefined;
     if (typeof body.initialFen === 'string' && body.initialFen.trim().length > 0) {
@@ -814,6 +833,18 @@ export async function handleApiRequest(
 
       return stub.fetch(new Request(forwardUrl.toString(), { headers: forwardHeaders }));
     }
+  }
+
+  // 10. Stateless D1 Daily (Correspondence) Chess & Conditional Move Trees (Zero Email, Zero PII)
+  if (path === '/api/daily' || path.startsWith('/api/daily/')) {
+    const player = await loadAuthenticatedPlayer(request, env);
+    return handleDailyChessRequest(request, env, player);
+  }
+
+  // 11. Opt-in strictly capped Cloudflare Workers AI post-game coach summary
+  if (path === '/api/coach/summary' && method === 'POST') {
+    const player = await loadAuthenticatedPlayer(request, env);
+    return handleCoachSummaryRequest(request, env, player);
   }
 
   return noStoreJson({ error: 'API route not found' }, 404);

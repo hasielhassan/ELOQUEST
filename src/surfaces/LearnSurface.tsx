@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  BookOpen,
   CheckCircle2,
   Compass,
   Lightbulb,
@@ -12,6 +13,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
+import { InteractiveLessonRunner } from '../components/InteractiveLessonRunner';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { ChessRules } from '../core/chess/ChessRules';
 import { t, tf } from '../core/i18n/translations';
@@ -24,9 +26,11 @@ import type {
   SquareBadge,
 } from '../core/storage/types';
 import { narrateWrongDrillMove } from '../core/training/CoachAdvisor';
+import type { LessonCapstoneIntent } from '../core/training/LessonEngine';
 import { getDueCardIds, getMasteryPercent } from '../core/training/SrsScheduler';
 import academyBookImg from '../assets/academy-book.webp';
 import { Modal } from '../design-system/components/Modal';
+import { INTERACTIVE_LESSONS } from '../data/interactiveLessons';
 import { METHODOLOGIES } from '../data/methodologies';
 import { PUZZLE_BANK } from '../data/puzzles';
 import { ROADMAP_NODES } from '../data/roadmap';
@@ -45,16 +49,18 @@ export const LearnSurface: React.FC = () => {
     user,
     learnIntent,
     clearLearnIntent,
+    openArenaWithIntent,
     ensureEngineReady,
     setMethodology,
     recordPuzzleResult,
     updatePuzzleRating,
+    markLessonCompleted,
     updateUser,
     addXp,
   } = useApp();
 
   const es = user.locale === 'es';
-  const [tab, setTab] = useState<'courses' | 'drills' | 'srs'>('courses');
+  const [tab, setTab] = useState<'courses' | 'lessons' | 'drills' | 'srs'>('courses');
   const [drillFilter, setDrillFilter] = useState<'all' | MethodologyId>('all');
   const [carouselIdx, setCarouselIdx] = useState<number>(0);
 
@@ -557,6 +563,18 @@ export const LearnSurface: React.FC = () => {
             {t(user.locale, 'learnMethodologyTab')}
           </button>
           <button
+            id="learn-tab-lessons"
+            type="button"
+            role="tab"
+            aria-selected={tab === 'lessons'}
+            aria-controls="learn-panel-lessons"
+            className={`eq-pill ${tab === 'lessons' ? 'eq-pill--active' : ''}`}
+            onClick={() => setTab('lessons')}
+          >
+            <BookOpen size={15} aria-hidden="true" />
+            {t(user.locale, 'lessonsTabLabel')} ({INTERACTIVE_LESSONS.length})
+          </button>
+          <button
             id="learn-tab-drills"
             type="button"
             role="tab"
@@ -582,6 +600,30 @@ export const LearnSurface: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* TAB: BRANCHING INTERACTIVE LESSONS */}
+      {tab === 'lessons' && (
+        <div
+          id="learn-panel-lessons"
+          role="tabpanel"
+          aria-labelledby="learn-tab-lessons"
+          className="eq-stack"
+        >
+          <InteractiveLessonRunner
+            onLessonComplete={markLessonCompleted}
+            onLaunchCapstone={(intent: LessonCapstoneIntent) =>
+              openArenaWithIntent({
+                tab: 'ai',
+                startFen: intent.startFen,
+                botId: intent.botId,
+                playerColor: intent.playerColor,
+                sourceLabel: intent.sourceLabel,
+                unratedPractice: intent.unratedPractice,
+              })
+            }
+          />
+        </div>
+      )}
 
       {/* TAB 1: FEATURED ACADEMY CAROUSEL + 4 METHODOLOGIES */}
       {tab === 'courses' && (

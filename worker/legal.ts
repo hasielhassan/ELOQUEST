@@ -75,8 +75,8 @@ function renderLegalHtml(
     kind === 'terms'
       ? `<section><h2>${
           locale === 'es'
-            ? 'Licencias de código abierto y datos públicos CC0'
-            : 'Open-source licenses and CC0 public datasets'
+            ? 'Licencias de código abierto, modelos neuronales y datos públicos CC0'
+            : 'Open-source licenses, neural models, and CC0 public datasets'
         }</h2><ul>${OPEN_SOURCE_LICENSES.map(
           (item) => {
             const label =

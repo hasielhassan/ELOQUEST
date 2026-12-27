@@ -5,12 +5,14 @@ import {
   squareToCoords,
   type LegalMoveInfo,
 } from '../core/chess/ChessRules';
+import { getFogLegalMoves, parseFogFen } from '../core/chess/FogOfWar';
 import { PIECE_SVGS } from '../core/chess/pieces';
 import {
   getPseudoLegalPremoveTargets,
   needsPremovePromotion,
   type PremoveSpec,
 } from '../core/chess/premove';
+import { t } from '../core/i18n/translations';
 import type {
   BoardArrow,
   BoardThemeId,
@@ -35,6 +37,8 @@ export interface ChessBoardProps {
   arrows?: BoardArrow[];
   badge?: SquareBadge | null;
   hintSquare?: string | null;
+  /** Optional visible square set for Fog of War; squares not in set receive `.eq-square--fog`. */
+  fogVisibleSquares?: ReadonlySet<string> | null;
   locale?: Locale;
   onMove: (from: string, to: string, promotion?: PromotionPiece) => void;
 }
@@ -115,6 +119,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   arrows = [],
   badge = null,
   hintSquare = null,
+  fogVisibleSquares = null,
   locale = 'en',
   onMove,
 }) => {
@@ -147,14 +152,52 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setActionAnnouncement('');
   }
 
-  const rules = useMemo(() => new ChessRules(fen), [fen]);
-  const matrix = useMemo(() => rules.getBoardMatrix(), [rules]);
-  const turn = rules.turn();
-  const inCheck = rules.inCheck();
-  const kingInCheckSq = useMemo(
-    () => (inCheck ? rules.findKingSquare(turn) : null),
-    [inCheck, rules, turn],
+  const isFogMode = fogVisibleSquares != null;
+  const fogParsed = useMemo(
+    () => (isFogMode ? parseFogFen(fen) : null),
+    [fen, isFogMode],
   );
+  const rules = useMemo(
+    () => (isFogMode ? null : new ChessRules(fen)),
+    [fen, isFogMode],
+  );
+  const matrix = useMemo<(string | null)[][]>(() => {
+    if (isFogMode) {
+      if (!fogParsed) {
+        return Array.from({ length: 8 }, () => Array<string | null>(8).fill(null));
+      }
+      return fogParsed.board.map((row) =>
+        row.map((cell) => (cell ? `${cell.color}${cell.type.toUpperCase()}` : null)),
+      );
+    }
+    return rules ? rules.getBoardMatrix() : [];
+  }, [isFogMode, fogParsed, rules]);
+
+  const turn: PieceColor = isFogMode ? (fogParsed?.turn ?? 'w') : (rules?.turn() ?? 'w');
+  const inCheck = isFogMode ? false : Boolean(rules?.inCheck());
+  const kingInCheckSq = useMemo(
+    () => (!isFogMode && inCheck && rules ? rules.findKingSquare(turn) : null),
+    [isFogMode, inCheck, rules, turn],
+  );
+
+  const getPieceAtSquare = (sq: string): string | null => {
+    if (!isFogMode && rules) return rules.getPieceAt(sq);
+    const { row, col } = squareToCoords(sq);
+    return matrix[row]?.[col] ?? null;
+  };
+
+  const getLegalMovesFrom = (sq: string): LegalMoveInfo[] => {
+    if (!isFogMode && rules) return rules.getLegalMoves(sq);
+    return getFogLegalMoves(fen, sq).map((m) => ({
+      from: m.from,
+      to: m.to,
+      san: m.uci,
+      uci: m.uci,
+      promotion: m.promotion,
+      isEnPassant: false,
+      isCastle: false,
+    }));
+  };
 
   const checkAnnouncement = inCheck
     ? (() => {
@@ -213,8 +256,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const legalFromSelected = useMemo<LegalMoveInfo[]>(() => {
     if (!selectedSquare || !canInteractWithTurn) return [];
-    return rules.getLegalMoves(selectedSquare);
-  }, [selectedSquare, canInteractWithTurn, rules]);
+    if (!isFogMode && rules) return rules.getLegalMoves(selectedSquare);
+    return getFogLegalMoves(fen, selectedSquare).map((m) => ({
+      from: m.from,
+      to: m.to,
+      san: m.uci,
+      uci: m.uci,
+      promotion: m.promotion,
+      isEnPassant: false,
+      isCastle: false,
+    }));
+  }, [selectedSquare, canInteractWithTurn, isFogMode, rules, fen]);
 
   const legalTargetsMap = useMemo(() => {
     const map = new Map<string, LegalMoveInfo>();
@@ -237,7 +289,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const attemptMove = (from: string, to: string): boolean => {
     if (!canInteractWithTurn) return false;
-    const moves = rules.getLegalMoves(from);
+    const moves = getLegalMovesFrom(from);
     const matches = moves.filter((m) => m.to === to);
     if (matches.length === 0) return false;
 
@@ -252,7 +304,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       return true;
     }
 
-    const movingPiece = rules.getPieceAt(from);
+    const movingPiece = getPieceAtSquare(from);
     setSelectedSquare(null);
     setFocusedSquare(to);
     setActionAnnouncement(
@@ -273,7 +325,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
     const isPromo = needsPremovePromotion(fen, from, to, premoveColor);
     const spec: PremoveSpec = isPromo ? { from, to, promotion: 'q' } : { from, to };
-    const movingPiece = rules.getPieceAt(from);
+    const movingPiece = getPieceAtSquare(from);
     setSelectedSquare(null);
     setFocusedSquare(to);
     setActionAnnouncement(
@@ -312,9 +364,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         }
       }
 
-      const piece = rules.getPieceAt(sq);
+      const piece = getPieceAtSquare(sq);
       if (piece && piece[0] === turn) {
-        const legalCount = rules.getLegalMoves(sq).length;
+        const legalCount = getLegalMovesFrom(sq).length;
         setSelectedSquare(sq);
         setActionAnnouncement(
           es
@@ -339,7 +391,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         }
       }
 
-      const piece = rules.getPieceAt(sq);
+      const piece = getPieceAtSquare(sq);
       if (piece && piece[0] === premoveColor) {
         const targetCount = getPseudoLegalPremoveTargets(fen, sq, premoveColor).length;
         setSelectedSquare(sq);
@@ -595,6 +647,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isDraggingFromHere = drag?.moved && drag.from === sq;
             const isDragHover =
               Boolean(drag?.moved) && drag?.hoverSquare === sq && drag?.from !== sq;
+            const isFogged = Boolean(fogVisibleSquares && !fogVisibleSquares.has(sq));
 
             const classes = [
               'eq-sq',
@@ -605,13 +658,20 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               isHint ? 'eq-sq--hint' : '',
               isDragHover ? 'eq-sq--drag-over' : '',
               isCheck ? 'eq-sq--check' : '',
+              isFogged ? 'eq-square--fog' : '',
             ]
               .filter(Boolean)
               .join(' ');
 
             const labelParts: string[] = [
               sq,
-              piece ? describePiece(piece, locale) : es ? 'vacía' : 'empty',
+              isFogged
+                ? t(locale, 'fogHiddenSquare')
+                : piece
+                  ? describePiece(piece, locale)
+                  : es
+                    ? 'vacía'
+                    : 'empty',
             ];
             if (isSelected) {
               labelParts.push(es ? 'seleccionada' : 'selected');

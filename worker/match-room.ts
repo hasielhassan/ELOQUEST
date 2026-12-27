@@ -11,6 +11,11 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { ChessRules, STARTING_FEN } from '../src/core/chess/ChessRules';
+import {
+  applyFogOfWarMove,
+  redactFenForFogOfWar,
+  redactFenForFogSpectator,
+} from '../src/core/chess/FogOfWar';
 import type { PieceColor, PromotionPiece } from '../src/core/storage/types';
 import {
   DEFAULT_GLICKO2_VOLATILITY,
@@ -19,7 +24,13 @@ import {
 import { generateRandomBase64Url, timingSafeEqualStrings } from './crypto';
 import { sanitizeDisplayName } from './validation';
 
-export type MatchVariant = 'standard' | 'chess960';
+export type MatchVariant = 'standard' | 'chess960' | 'fog_of_war';
+
+function appendSanToPgn(existingPgn: string, ply: number, san: string): string {
+  const moveNumber = Math.ceil(ply / 2);
+  const token = ply % 2 === 1 ? `${moveNumber}. ${san}` : san;
+  return existingPgn ? `${existingPgn} ${token}` : token;
+}
 
 export interface SeatInfo {
   seatToken: string;
@@ -386,6 +397,7 @@ export class MatchRoom extends DurableObject<Env> {
       state.lagBankMs = { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS };
       state.ratedActive = Boolean(
         state.ratedRequested &&
+          state.variant !== 'fog_of_war' &&
           state.seats.w.authenticated &&
           state.seats.b.authenticated &&
           state.seats.w.playerId &&
@@ -517,6 +529,41 @@ export class MatchRoom extends DurableObject<Env> {
     nowMs = Date.now(),
   ) {
     const clocks = this.computeLiveClocks(state, nowMs);
+    const variant: MatchVariant = state.variant ?? 'standard';
+    const isRedactedFog = variant === 'fog_of_war' && state.status !== 'finished';
+
+    const rawInitialFen = state.initialFen ?? STARTING_FEN;
+    let viewerFen = state.fen;
+    let viewerInitialFen = rawInitialFen;
+    let viewerPgn = state.pgn;
+    let viewerMoves: OnlineMoveEntry[] = state.moves;
+
+    if (isRedactedFog) {
+      if (viewerRole === 'w' || viewerRole === 'b') {
+        viewerFen = redactFenForFogOfWar(state.fen, viewerRole);
+        viewerInitialFen = redactFenForFogOfWar(rawInitialFen, viewerRole);
+        // Withhold opponent moves & full PGN until game over; expose only viewer's own redacted latest move
+        let ownLatestMove: OnlineMoveEntry | null = null;
+        for (let i = state.moves.length - 1; i >= 0; i--) {
+          const moveColor: PieceColor = state.moves[i].ply % 2 === 1 ? 'w' : 'b';
+          if (moveColor === viewerRole) {
+            ownLatestMove = {
+              ...state.moves[i],
+              fenAfter: redactFenForFogOfWar(state.moves[i].fenAfter, viewerRole),
+            };
+            break;
+          }
+        }
+        viewerMoves = ownLatestMove ? [ownLatestMove] : [];
+      } else {
+        // Spectators see a completely fogged board & empty move list until game finishes
+        viewerFen = redactFenForFogSpectator(state.fen);
+        viewerInitialFen = redactFenForFogSpectator(rawInitialFen);
+        viewerMoves = [];
+      }
+      viewerPgn = '';
+    }
+
     return {
       type: 'state',
       serverTime: nowMs,
@@ -528,12 +575,12 @@ export class MatchRoom extends DurableObject<Env> {
         timeControlLabel: state.timeControlLabel,
         baseSeconds: state.baseSeconds,
         incrementSeconds: state.incrementSeconds,
-        variant: state.variant ?? 'standard',
-        initialFen: state.initialFen ?? STARTING_FEN,
+        variant,
+        initialFen: viewerInitialFen,
         ratedRequested: state.ratedRequested,
         ratedActive: state.ratedActive,
-        fen: state.fen,
-        pgn: state.pgn,
+        fen: viewerFen,
+        pgn: viewerPgn,
         turn: state.turn,
         whiteMs: clocks.whiteMs,
         blackMs: clocks.blackMs,
@@ -542,7 +589,8 @@ export class MatchRoom extends DurableObject<Env> {
           state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0,
         white: this.toPublicSeat(state.seats.w),
         black: this.toPublicSeat(state.seats.b),
-        moves: state.moves,
+        moves: viewerMoves,
+        movesCount: state.moves.length,
         drawOfferBy: state.drawOfferBy,
         rematchVotes: state.rematchVotes,
         winner: state.winner,
@@ -574,6 +622,12 @@ export class MatchRoom extends DurableObject<Env> {
     move: OnlineMoveEntry,
     nowMs: number,
   ): void {
+    // Fog of War requires per-seat server-side FEN/move redaction; never send a shared unredacted frame
+    if ((state.variant ?? 'standard') === 'fog_of_war') {
+      this.broadcastState(state);
+      return;
+    }
+
     const frame = JSON.stringify({
       type: 'move_applied',
       move,
@@ -622,7 +676,9 @@ export class MatchRoom extends DurableObject<Env> {
     const white = state.seats.w;
     const black = state.seats.b;
     const sufficientGameLength =
-      state.moves.length >= MIN_RATED_PLIES || termination === 'checkmate';
+      state.moves.length >= MIN_RATED_PLIES ||
+      termination === 'checkmate' ||
+      termination === 'king_capture';
     const eligibleForRating =
       result !== 'aborted' &&
       state.ratedActive &&
@@ -870,7 +926,12 @@ export class MatchRoom extends DurableObject<Env> {
       return { created: false, alreadyExists: true };
     }
 
-    const variant: MatchVariant = params.variant === 'chess960' ? 'chess960' : 'standard';
+    const variant: MatchVariant =
+      params.variant === 'chess960'
+        ? 'chess960'
+        : params.variant === 'fog_of_war'
+          ? 'fog_of_war'
+          : 'standard';
     const fenCheck = validateInitialFen(params.initialFen);
     if (!fenCheck.ok) {
       return { created: false, error: fenCheck.error };
@@ -959,7 +1020,8 @@ export class MatchRoom extends DurableObject<Env> {
         baseSeconds: state.baseSeconds,
         incrementSeconds: state.incrementSeconds,
         variant,
-        initialFen: fenCheck.fen,
+        initialFen:
+          variant === 'fog_of_war' ? redactFenForFogSpectator(fenCheck.fen) : fenCheck.fen,
         ratedRequested: state.ratedRequested,
         ratedActive: state.ratedActive,
         white: this.toPublicSeat(state.seats.w),
@@ -974,14 +1036,20 @@ export class MatchRoom extends DurableObject<Env> {
     const state = this.loadState();
     if (!state) return null;
     this.refreshConnectedFlags(state);
+    const variant: MatchVariant = state.variant ?? 'standard';
+    const rawInitialFen = state.initialFen ?? STARTING_FEN;
+    const publicInitialFen =
+      variant === 'fog_of_war' && state.status !== 'finished'
+        ? redactFenForFogSpectator(rawInitialFen)
+        : rawInitialFen;
     return {
       roomCode: state.roomCode,
       status: state.status,
       timeControlLabel: state.timeControlLabel,
       baseSeconds: state.baseSeconds,
       incrementSeconds: state.incrementSeconds,
-      variant: state.variant ?? 'standard',
-      initialFen: state.initialFen ?? STARTING_FEN,
+      variant,
+      initialFen: publicInitialFen,
       ratedRequested: state.ratedRequested,
       ratedActive: state.ratedActive,
       white: this.toPublicSeat(state.seats.w),
@@ -1319,6 +1387,61 @@ export class MatchRoom extends DurableObject<Env> {
         }
       }
 
+      if ((state.variant ?? 'standard') === 'fog_of_war') {
+        const fromSq = String(payload.from || '').trim().toLowerCase();
+        const toSq = String(payload.to || '').trim().toLowerCase();
+        const promoPart =
+          typeof payload.promotion === 'string' ? payload.promotion.trim().toLowerCase() : '';
+        const candidateUci = `${fromSq}${toSq}${promoPart}`;
+        const fogResult = applyFogOfWarMove(state.fen, candidateUci);
+
+        if (!fogResult.valid || !fogResult.nextFen || !fogResult.san) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Illegal move.' }));
+          return;
+        }
+
+        // Deduct consumed lag credit from the moving seat's lag bank and apply Fischer increment
+        if (state.baseSeconds > 0 && state.moves.length > 0) {
+          lagBank[role] = Math.max(0, lagBank[role] - appliedLagCredit);
+          state.lagBankMs = lagBank;
+          if (state.incrementSeconds > 0) {
+            if (role === 'w') nextWhiteMs += state.incrementSeconds * 1000;
+            else nextBlackMs += state.incrementSeconds * 1000;
+          }
+        }
+
+        const nextPly = state.moves.length + 1;
+        const entry: OnlineMoveEntry = {
+          ply: nextPly,
+          uci: candidateUci,
+          san: fogResult.san,
+          fenAfter: fogResult.nextFen,
+          whiteMs: nextWhiteMs,
+          blackMs: nextBlackMs,
+          playedAt: nowMs,
+        };
+
+        state.moves.push(entry);
+        state.fen = fogResult.nextFen;
+        state.pgn = appendSanToPgn(state.pgn, nextPly, fogResult.san);
+        state.turn = role === 'w' ? 'b' : 'w';
+        state.whiteMs = nextWhiteMs;
+        state.blackMs = nextBlackMs;
+        state.turnStartedAt = nowMs;
+        state.drawOfferBy = null;
+
+        if (fogResult.capturedKing) {
+          const winnerResult: 'white' | 'black' = fogResult.winner === 'w' ? 'white' : 'black';
+          await this.finalizeGame(state, winnerResult, 'king_capture', nowMs);
+          return;
+        }
+
+        this.saveState(state);
+        await this.scheduleNextAlarm(state);
+        this.broadcastMoveApplied(state, entry, nowMs);
+        return;
+      }
+
       const rules = new ChessRules();
       if (state.pgn) {
         rules.loadPgn(state.pgn);
@@ -1499,6 +1622,7 @@ export class MatchRoom extends DurableObject<Env> {
         state.ratedRecorded = false;
         state.ratedActive = Boolean(
           state.ratedRequested &&
+            state.variant !== 'fog_of_war' &&
             state.seats.w.authenticated &&
             state.seats.b.authenticated &&
             state.seats.w.playerId &&

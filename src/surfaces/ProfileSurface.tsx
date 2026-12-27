@@ -26,6 +26,7 @@ import { CloudIdentityCard } from '../components/CloudIdentityCard';
 import { EloChart } from '../components/EloChart';
 import { InsightsDashboard } from '../components/InsightsDashboard';
 import { LegalModal, type LegalTab } from '../components/LegalModal';
+import { LocalModelsPanel } from '../components/LocalModelsPanel';
 import { RadarChart } from '../components/RadarChart';
 import {
   probeAvailableTiers,
@@ -1379,6 +1380,9 @@ export const ProfileSurface: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Stage P3: Opt-In Local Neural Packs & Edge AI Settings */}
+        <LocalModelsPanel />
 
         {/* Data Export / Import / Reset */}
         <div className="eq-row" style={{ flexWrap: 'wrap', gap: 10 }}>

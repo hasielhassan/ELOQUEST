@@ -32,12 +32,16 @@ export interface OnlineRatingUpdate {
   blackNewElo: number;
 }
 
+export type MatchVariant = 'standard' | 'chess960' | 'fog_of_war';
+
 export interface OnlineRoomSnapshot {
   roomCode: string;
   status: 'waiting' | 'active' | 'finished';
   timeControlLabel: string;
   baseSeconds: number;
   incrementSeconds: number;
+  variant?: MatchVariant;
+  initialFen?: string;
   ratedRequested: boolean;
   ratedActive: boolean;
   fen: string;
@@ -50,6 +54,7 @@ export interface OnlineRoomSnapshot {
   white: OnlineSeat | null;
   black: OnlineSeat | null;
   moves: OnlineMoveItem[];
+  movesCount?: number;
   drawOfferBy: PieceColor | null;
   rematchVotes: PieceColor[];
   winner: PieceColor | null;
