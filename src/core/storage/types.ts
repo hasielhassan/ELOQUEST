@@ -198,6 +198,14 @@ export interface UserState {
   selectedBotId?: string;
   /** Whether Tier 1 Browser AI prose polish is enabled for Coach Nova and bot banter (default true). */
   coachLlmEnabled?: boolean;
+  /** Whether opt-in Maia-2 INT8 local human move prior is enabled for 1000-2000 Elo bots (default false). */
+  maiaPriorEnabled?: boolean;
+  /** Whether opt-in Tier 2 local WebGPU mini-LLM coaching is enabled (default false). */
+  webGpuLlmEnabled?: boolean;
+  /** Whether opt-in Kokoro-82M neural TTS voice is enabled (default false). */
+  kokoroTtsEnabled?: boolean;
+  /** Whether opt-in Tier 3 Workers AI post-game summary is enabled for signed-in users (default false). */
+  workersAiSummaryEnabled?: boolean;
   elo: number;
   /** Glicko-2 rating deviation (RD). > 95 or < 5 AI games is treated as Provisional. */
   ratingDeviation: number;
@@ -215,6 +223,8 @@ export interface UserState {
   methodologyScores: Record<MethodologyId, number>;
   completedNodes: string[];
   completedPuzzles: string[];
+  /** Completed branching interactive lesson IDs (capped at 100 unique IDs). */
+  completedLessonIds?: string[];
   srsCards: Record<string, SrsCard>;
   puzzleRushBest: number;
   gamesPlayed: number;

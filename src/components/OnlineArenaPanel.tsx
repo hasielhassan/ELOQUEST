@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   Clock,
   Copy,
+  EyeOff,
   Flag,
   Globe,
   Handshake,
@@ -20,13 +22,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
+import { DailyChessPanel } from './DailyChessPanel';
 import { MoveHistoryPanel } from './MoveHistoryPanel';
 import { PlayerStrip } from './PlayerStrip';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { generateChess960Position } from '../core/chess/Chess960';
 import { ChessRules, STARTING_FEN } from '../core/chess/ChessRules';
+import { computeFogVisibleSquares } from '../core/chess/FogOfWar';
 import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
 import { cloudService, type CreatedRoomResponse } from '../core/cloud/CloudService';
+import { listDailyGames } from '../core/cloud/DailyChessClient';
 import {
   computeSeekRatingWindow,
   getSpeedBucket,
@@ -37,6 +42,7 @@ import {
 } from '../core/cloud/MatchmakingClient';
 import {
   OnlineMatchClient,
+  type MatchVariant,
   type OnlineConnectionStatus,
   type OnlineRoomEventPayload,
   type OnlineRoomSnapshot,
@@ -90,7 +96,7 @@ function formatElapsedTime(seconds: number): string {
 }
 
 type ExtendedRoomSnapshot = OnlineRoomSnapshot & {
-  variant?: MatchmakingVariant;
+  variant?: MatchVariant;
   initialFen?: string;
 };
 
@@ -98,6 +104,8 @@ function formatOnlineTermination(termination: string | null | undefined, locale:
   const es = locale === 'es';
   const normalized = (termination ?? '').trim().toLowerCase();
   switch (normalized) {
+    case 'king_capture':
+      return t(locale, 'fogKingCaptureWins');
     case 'checkmate':
       return es ? 'Jaque mate' : 'Checkmate';
     case 'stalemate':
@@ -155,8 +163,10 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
   const es = user.locale === 'es';
   const roomCodeInputId = useId();
+  const [onlineSubTab, setOnlineSubTab] = useState<'live' | 'daily'>('live');
+  const [dailyTurnCount, setDailyTurnCount] = useState<number>(0);
   const [timeControl, setTimeControl] = useState<TimeControlOption>(DEFAULT_ONLINE_TC);
-  const [privateVariant, setPrivateVariant] = useState<MatchmakingVariant>('standard');
+  const [privateVariant, setPrivateVariant] = useState<MatchVariant>('standard');
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('random');
   const [ratedToggle, setRatedToggle] = useState<boolean>(true);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
@@ -419,9 +429,28 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   useEffect(() => {
     if (initialRoomCode && autoJoinedRef.current !== initialRoomCode) {
       autoJoinedRef.current = initialRoomCode;
+      setOnlineSubTab('live');
       connectToRoom(initialRoomCode);
     }
   }, [connectToRoom, initialRoomCode]);
+
+  // Fetch initial correspondence turn count badge for signed-in players
+  useEffect(() => {
+    if (!cloudUser || !pwa.isOnline) {
+      return;
+    }
+    let active = true;
+    void listDailyGames().then((res) => {
+      if (active && res) {
+        setDailyTurnCount(res.myTurnCount);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [cloudUser, pwa.isOnline]);
+
+  const visibleDailyTurnCount = cloudUser && pwa.isOnline ? dailyTurnCount : 0;
 
   const fastClockTick = Boolean(
     roomEvent?.room.clockRunning &&
@@ -530,31 +559,26 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       const guestName = cloudUser?.displayName || user.name || 'Player';
       if (privateVariant === 'chess960') {
         const pos = generateChess960Position();
-        try {
-          const res = await fetch('/api/rooms', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              timeControlLabel: timeControl.label,
-              baseSeconds: timeControl.baseSeconds,
-              incrementSeconds: timeControl.incrementSeconds,
-              hostColorPref: sidePref,
-              rated: ratedEnabled,
-              guestName,
-              variant: 'chess960',
-              initialFen: pos.fen,
-            }),
-          });
-          if (res.ok) {
-            created = (await res.json()) as CreatedRoomResponse;
-          }
-        } catch {
-          created = null;
-        }
+        created = await cloudService.createOnlineRoom({
+          timeControlLabel: timeControl.label,
+          baseSeconds: timeControl.baseSeconds,
+          incrementSeconds: timeControl.incrementSeconds,
+          hostColorPref: sidePref,
+          rated: ratedEnabled,
+          guestName,
+          variant: 'chess960',
+          initialFen: pos.fen,
+        });
+      } else if (privateVariant === 'fog_of_war') {
+        created = await cloudService.createOnlineRoom({
+          timeControlLabel: timeControl.label,
+          baseSeconds: timeControl.baseSeconds,
+          incrementSeconds: timeControl.incrementSeconds,
+          hostColorPref: sidePref,
+          rated: false,
+          guestName,
+          variant: 'fog_of_war',
+        });
       } else {
         created = await cloudService.createOnlineRoom({
           timeControlLabel: timeControl.label,
@@ -563,6 +587,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           hostColorPref: sidePref,
           rated: ratedEnabled,
           guestName,
+          variant: 'standard',
         });
       }
       if (!created) {
@@ -633,7 +658,22 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   const room: ExtendedRoomSnapshot | null = (roomEvent?.room as ExtendedRoomSnapshot | undefined) ?? null;
   const yourRole = roomEvent?.yourRole ?? 'spectator';
   const roomInitialFen = room?.initialFen || STARTING_FEN;
-  const roomVariant: MatchmakingVariant = room?.variant === 'chess960' ? 'chess960' : 'standard';
+  const roomVariant: MatchVariant =
+    room?.variant === 'chess960'
+      ? 'chess960'
+      : room?.variant === 'fog_of_war'
+        ? 'fog_of_war'
+        : 'standard';
+  const isFogRoom = roomVariant === 'fog_of_war';
+  const isFogActive = Boolean(room && isFogRoom && room.status !== 'finished');
+
+  const fogVisibleSquares = useMemo<ReadonlySet<string> | null>(() => {
+    if (!room || !isFogActive) return null;
+    if (yourRole === 'w' || yourRole === 'b') {
+      return computeFogVisibleSquares(room.fen, yourRole);
+    }
+    return new Set<string>();
+  }, [room, isFogActive, yourRole]);
 
   const moveRecords: AnalyzedMoveRecord[] = useMemo(() => {
     if (!room) return [];
@@ -647,34 +687,45 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     }));
   }, [room]);
 
-  const displayedFen =
-    !room || viewPly === 0
-      ? roomInitialFen
-      : room.moves[viewPly - 1]?.fenAfter ?? room.fen;
+  const displayedFen = !room
+    ? roomInitialFen
+    : isFogActive
+      ? room.fen
+      : viewPly === 0
+        ? roomInitialFen
+        : room.moves[viewPly - 1]?.fenAfter ?? room.fen;
 
   const displayedLastMove =
-    room && viewPly > 0 && room.moves[viewPly - 1]
+    room && !isFogActive && viewPly > 0 && room.moves[viewPly - 1]
       ? {
           from: room.moves[viewPly - 1].uci.slice(0, 2),
           to: room.moves[viewPly - 1].uci.slice(2, 4),
         }
-      : null;
+      : room && isFogActive && room.moves.length > 0
+        ? {
+            from: room.moves[room.moves.length - 1].uci.slice(0, 2),
+            to: room.moves[room.moves.length - 1].uci.slice(2, 4),
+          }
+        : null;
 
-  const material = useMemo(
-    () => new ChessRules(displayedFen).getMaterialBalance(),
-    [displayedFen],
-  );
+  const material = useMemo(() => {
+    if (isFogActive) {
+      return { whiteCaptured: [], blackCaptured: [], whiteAdvantage: 0 };
+    }
+    return new ChessRules(displayedFen).getMaterialBalance();
+  }, [displayedFen, isFogActive]);
 
   const canPlayMove = Boolean(
     room &&
       room.status === 'active' &&
       (yourRole === 'w' || yourRole === 'b') &&
       room.turn === yourRole &&
-      viewPly === room.moves.length,
+      (isFogActive || viewPly === room.moves.length),
   );
 
   const canQueuePremove = Boolean(
-    user.premoveEnabled !== false &&
+    !isFogActive &&
+      user.premoveEnabled !== false &&
       room &&
       room.status === 'active' &&
       (yourRole === 'w' || yourRole === 'b') &&
@@ -684,7 +735,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
   const handleOnlineMove = (from: string, to: string, promo?: PromotionPiece) => {
     if (!room) return;
-    if (viewPly !== room.moves.length) {
+    if (!isFogActive && viewPly !== room.moves.length) {
       setViewPly(room.moves.length);
       return;
     }
@@ -728,6 +779,50 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
     return (
       <div className="eq-stack">
+        {/* Online Mode Sub-Tabs: Live vs Daily Correspondence Chess */}
+        <div
+          className="eq-row"
+          style={{ gap: 8, flexWrap: 'wrap' }}
+          role="tablist"
+          aria-label={t(user.locale, 'arenaTabOnline')}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={onlineSubTab === 'live'}
+            className={`eq-pill ${onlineSubTab === 'live' ? 'eq-pill--active' : ''}`}
+            onClick={() => {
+              setOnlineSubTab('live');
+              soundEngine.play('click');
+            }}
+          >
+            <Zap size={14} aria-hidden="true" />
+            {t(user.locale, 'onlineSubTabLive')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={onlineSubTab === 'daily'}
+            className={`eq-pill ${onlineSubTab === 'daily' ? 'eq-pill--active' : ''}`}
+            onClick={() => {
+              setOnlineSubTab('daily');
+              soundEngine.play('click');
+            }}
+          >
+            <CalendarClock size={14} aria-hidden="true" />
+            {t(user.locale, 'onlineSubTabDaily')}
+            {visibleDailyTurnCount > 0 && (
+              <span className="eq-badge eq-badge--forest eq-mono" style={{ marginLeft: 4 }}>
+                {tf(user.locale, 'dailyYourTurnBadge', { count: visibleDailyTurnCount })}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {onlineSubTab === 'daily' ? (
+          <DailyChessPanel onTurnCountChange={setDailyTurnCount} />
+        ) : (
+          <>
         {/* Quick Match (Public Matchmaking Queue) */}
         <section
           className="eq-card eq-matchmaking-panel eq-stack"
@@ -974,7 +1069,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 role="group"
                 aria-label={t(user.locale, 'mmVariantLabel')}
               >
-                {(['standard', 'chess960'] as const).map((variantOption) => (
+                {(['standard', 'chess960', 'fog_of_war'] as const).map((variantOption) => (
                   <button
                     key={variantOption}
                     type="button"
@@ -986,12 +1081,25 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                     }}
                   >
                     {variantOption === 'chess960' && <Shuffle size={13} aria-hidden="true" />}
+                    {variantOption === 'fog_of_war' && <EyeOff size={13} aria-hidden="true" />}
                     {variantOption === 'chess960'
                       ? t(user.locale, 'mmVariantChess960')
-                      : t(user.locale, 'mmVariantStandard')}
+                      : variantOption === 'fog_of_war'
+                        ? t(user.locale, 'fogOfWarLabel')
+                        : t(user.locale, 'mmVariantStandard')}
+                    {variantOption === 'fog_of_war' && (
+                      <span className="eq-badge eq-badge--forest" style={{ marginLeft: 4 }}>
+                        {t(user.locale, 'fogOnlineOnlyBadge')}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
+              {privateVariant === 'fog_of_war' && (
+                <p style={{ margin: '6px 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  {t(user.locale, 'fogCasualNote')}
+                </p>
+              )}
             </div>
 
             <div className="eq-row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
@@ -1019,13 +1127,13 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               </div>
 
               <label
-                className={`eq-switch ${!cloudUser ? 'eq-switch--disabled' : ''}`}
+                className={`eq-switch ${!cloudUser || privateVariant === 'fog_of_war' ? 'eq-switch--disabled' : ''}`}
                 style={{ paddingTop: 12 }}
               >
                 <input
                   type="checkbox"
-                  checked={ratedEnabled}
-                  disabled={!cloudUser}
+                  checked={privateVariant === 'fog_of_war' ? false : ratedEnabled}
+                  disabled={!cloudUser || privateVariant === 'fog_of_war'}
                   onChange={(e) => setRatedToggle(e.target.checked)}
                 />
                 <span className="eq-switch-track" aria-hidden="true" />
@@ -1136,6 +1244,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             </div>
           </div>
         </div>
+          </>
+        )}
       </div>
     );
   }
@@ -1189,7 +1299,13 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                       {t(user.locale, 'chess960Label')}
                     </span>
                   )}
-                  {room.ratedRequested && (
+                  {isFogRoom && (
+                    <span className="eq-badge eq-badge--coral">
+                      <EyeOff size={12} aria-hidden="true" />
+                      {t(user.locale, 'fogOfWarLabel')}
+                    </span>
+                  )}
+                  {room.ratedRequested && !isFogRoom && (
                     <span
                       className="eq-badge"
                       style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}
@@ -1228,6 +1344,40 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Fog of War Status Strip */}
+        {isFogRoom && (
+          <div
+            className="eq-card eq-card--subtle eq-row"
+            role="status"
+            aria-live="polite"
+            style={{ padding: '10px 14px', gap: 8, flexWrap: 'wrap' }}
+          >
+            <span className="eq-badge eq-badge--coral">
+              <EyeOff size={12} aria-hidden="true" />
+              {t(user.locale, 'fogOfWarLabel')}
+            </span>
+            {room.status === 'finished' ? (
+              <span className="eq-badge eq-badge--forest">
+                {t(user.locale, 'fogFullGameRevealed')}
+              </span>
+            ) : (
+              <>
+                <span className="eq-badge eq-badge--forest">
+                  {t(user.locale, 'fogHiddenPiecesBadge')}
+                </span>
+                <span className="eq-badge eq-badge--gold">
+                  {t(user.locale, 'fogKingCaptureWins')}
+                </span>
+                {yourRole === 'spectator' && (
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    {t(user.locale, 'fogSpectatorNotice')}
+                  </span>
+                )}
+              </>
+            )}
           </div>
         )}
 
@@ -1283,6 +1433,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               premove={premove}
               onPremoveChange={updatePremove}
               lastMove={displayedLastMove}
+              fogVisibleSquares={fogVisibleSquares}
               locale={user.locale}
               onMove={handleOnlineMove}
             />
@@ -1313,6 +1464,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
                 <span className="eq-badge eq-badge--gold">
                   <Shuffle size={12} aria-hidden="true" />
                   {t(user.locale, 'chess960Label')}
+                </span>
+              )}
+              {isFogRoom && (
+                <span className="eq-badge eq-badge--coral">
+                  <EyeOff size={12} aria-hidden="true" />
+                  {t(user.locale, 'fogOfWarLabel')}
                 </span>
               )}
               <span className="eq-badge eq-badge--forest">

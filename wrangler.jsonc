@@ -73,9 +73,14 @@
     }
   ],
   "triggers": {
-    // Weekly Sunday 03:00 UTC auto-prune of inactive cloud accounts (>18 months)
-    "crons": ["0 3 * * SUN"]
+    // Hourly daily-correspondence timeout enforcement + weekly Sunday 03:00 UTC auto-prune of inactive cloud accounts (>18 months)
+    "crons": ["0 * * * *", "0 3 * * SUN"]
   },
+  // Optional Cloudflare Workers AI binding for strictly capped post-game coach summaries (10k neurons/day free tier).
+  // Kept commented so offline local `wrangler dev` works without Cloudflare account login; uncomment in production when enabled.
+  // "ai": {
+  //   "binding": "AI"
+  // },
   "vars": {
     "APP_ORIGIN": "https://eloquest.hasielhassan.com",
     "PRIVACY_CONTACT_EMAIL": "privacy@hasielhassan.com",

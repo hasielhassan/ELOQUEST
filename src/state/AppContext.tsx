@@ -7,6 +7,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { coachLlmService } from '../core/ai/CoachLlmService';
+import { webGpuLlmProvider } from '../core/ai/WebGpuLlmProvider';
+import { workersAiCoachProvider } from '../core/ai/WorkersAiCoachProvider';
+import { kokoroTtsProvider } from '../core/audio/KokoroTtsProvider';
 import { soundEngine } from '../core/audio/SoundEngine';
 import {
   DEFAULT_VOICE_RATE,
@@ -23,6 +27,7 @@ import {
   completeLichessPkceCallback,
   LICHESS_PKCE_PENDING_KEY,
 } from '../core/cloud/LichessExplorerService';
+import { maiaPriorProvider } from '../core/engine/MaiaPriorProvider';
 import {
   stockfishService,
   type EngineStatus,
@@ -122,6 +127,11 @@ interface AppContextValue {
   setBlindfoldMode: (enabled: boolean) => void;
   setSelectedBotId: (botId: string) => void;
   setCoachLlmEnabled: (enabled: boolean) => void;
+  setMaiaPriorEnabled: (enabled: boolean) => void;
+  setWebGpuLlmEnabled: (enabled: boolean) => void;
+  setKokoroTtsEnabled: (enabled: boolean) => void;
+  setWorkersAiSummaryEnabled: (enabled: boolean) => void;
+  markLessonCompleted: (lessonId: string, xpBonus?: number) => void;
   recordPuzzleResult: (puzzleId: string, mistakes: number) => void;
   recordGameResult: (record: GameRecord) => void;
   setLocale: (locale: Locale) => void;
@@ -358,6 +368,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       document.head.appendChild(created);
     }
   }, [user, resolvedTheme]);
+
+  // Register opt-in Tier 2 WebGPU mini-LLM provider into CoachLlmService
+  useEffect(() => {
+    coachLlmService.registerProvider(webGpuLlmProvider);
+    return () => {
+      coachLlmService.unregisterProvider(webGpuLlmProvider.id);
+    };
+  }, []);
+
+  // Sync opt-in Stage P3 neural pack & edge AI provider flags
+  useEffect(() => {
+    webGpuLlmProvider.setEnabled(Boolean(user.webGpuLlmEnabled));
+  }, [user.webGpuLlmEnabled]);
+
+  useEffect(() => {
+    maiaPriorProvider.setEnabled(Boolean(user.maiaPriorEnabled));
+  }, [user.maiaPriorEnabled]);
+
+  useEffect(() => {
+    const enabled = Boolean(user.kokoroTtsEnabled);
+    kokoroTtsProvider.setEnabled(enabled);
+    webSpeechEngine.registerExternalProvider(enabled ? kokoroTtsProvider : null);
+    return () => {
+      webSpeechEngine.registerExternalProvider(null);
+    };
+  }, [user.kokoroTtsEnabled]);
+
+  useEffect(() => {
+    workersAiCoachProvider.setEnabled(Boolean(user.workersAiSummaryEnabled));
+    workersAiCoachProvider.setAuthenticated(Boolean(cloudUser));
+  }, [user.workersAiSummaryEnabled, cloudUser]);
 
   // Sync document.title and meta[name="description"] per route and locale
   useEffect(() => {
@@ -742,6 +783,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser((prev) => ({ ...prev, coachLlmEnabled: enabled }));
   }, []);
 
+  const setMaiaPriorEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, maiaPriorEnabled: enabled }));
+  }, []);
+
+  const setWebGpuLlmEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, webGpuLlmEnabled: enabled }));
+  }, []);
+
+  const setKokoroTtsEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, kokoroTtsEnabled: enabled }));
+  }, []);
+
+  const setWorkersAiSummaryEnabled = useCallback((enabled: boolean) => {
+    soundEngine.play('click');
+    setUser((prev) => ({ ...prev, workersAiSummaryEnabled: enabled }));
+  }, []);
+
+  const markLessonCompleted = useCallback(
+    (lessonId: string, xpBonus = 0) => {
+      const cleaned = lessonId.trim();
+      if (!cleaned) return;
+      const alreadyDone = (userRef.current.completedLessonIds ?? []).includes(cleaned);
+      setUser((prev) => {
+        const existing = prev.completedLessonIds ?? [];
+        const nextIds = existing.includes(cleaned)
+          ? existing
+          : [...existing, cleaned].slice(-100);
+        return {
+          ...prev,
+          completedLessonIds: nextIds,
+          dailyMissions: {
+            ...prev.dailyMissions,
+            lessonDone: true,
+          },
+        };
+      });
+      if (!alreadyDone && xpBonus > 0) {
+        addXp(xpBonus, t(userRef.current.locale, 'lessonsCompleteTitle'));
+      }
+    },
+    [addXp],
+  );
+
   const recordPuzzleResult = useCallback((puzzleId: string, mistakes: number) => {
     const quality = mistakes === 0 ? 5 : mistakes === 1 ? 4 : 2;
     setUser((prev) => {
@@ -1112,6 +1199,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setBlindfoldMode,
       setSelectedBotId,
       setCoachLlmEnabled,
+      setMaiaPriorEnabled,
+      setWebGpuLlmEnabled,
+      setKokoroTtsEnabled,
+      setWorkersAiSummaryEnabled,
+      markLessonCompleted,
       recordPuzzleResult,
       recordGameResult,
       setLocale,
@@ -1168,6 +1260,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setBlindfoldMode,
       setSelectedBotId,
       setCoachLlmEnabled,
+      setMaiaPriorEnabled,
+      setWebGpuLlmEnabled,
+      setKokoroTtsEnabled,
+      setWorkersAiSummaryEnabled,
+      markLessonCompleted,
       recordPuzzleResult,
       recordGameResult,
       setLocale,

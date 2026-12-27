@@ -7,6 +7,7 @@
 
 import type { Locale } from '../src/core/storage/types';
 import { handleApiRequest } from './api';
+import { enforceDailyDeadlines } from './daily-chess';
 import { handleLegalRoute } from './legal';
 import { MatchmakingQueue } from './matchmaking-queue';
 
@@ -16,6 +17,9 @@ export { MatchmakingQueue };
 declare global {
   interface Env {
     MATCHMAKING_QUEUE: DurableObjectNamespace<MatchmakingQueue>;
+    AI?: {
+      run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
+    };
   }
 }
 
@@ -562,34 +566,76 @@ export default {
   },
 
   /**
-   * Weekly Cron Trigger (Sunday 03:00 UTC):
-   * Automatically prunes cloud accounts, auth identities & match summaries inactive for > 18 months
-   * to honor our strict data-minimization Privacy Policy.
+   * Cron Triggers:
+   * - Hourly (`0 * * * *`): enforces overdue Daily Correspondence Chess move deadlines in D1.
+   * - Weekly (`0 3 * * SUN`): automatically prunes cloud accounts, auth identities & match summaries
+   *   inactive for > 18 months to honor our strict data-minimization Privacy Policy.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    const cutoffMs = Date.now() - RETENTION_MONTHS_MS;
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (controller.cron === '0 * * * *') {
+      try {
+        const timedOutGames = await enforceDailyDeadlines(env.DB);
+        console.log(
+          JSON.stringify({
+            message: 'hourly_daily_deadlines_complete',
+            cron: controller.cron,
+            timedOutGames,
+          }),
+        );
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            message: 'hourly_daily_deadlines_failed',
+            cron: controller.cron,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - RETENTION_MONTHS_MS;
+    const aiQuotaCutoffDay = new Date(nowMs - 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
     try {
-      const [deletedIdentities, deletedPlayers, deletedMatches] = await env.DB.batch([
+      const [
+        deletedIdentities,
+        deletedPlayers,
+        deletedMatches,
+        deletedDailyGames,
+        deletedAiUsage,
+      ] = await env.DB.batch([
         env.DB.prepare(
           'DELETE FROM auth_identities WHERE player_id IN (SELECT id FROM players WHERE last_active_at < ?)',
         ).bind(cutoffMs),
         env.DB.prepare('DELETE FROM players WHERE last_active_at < ?').bind(cutoffMs),
         env.DB.prepare('DELETE FROM pvp_matches WHERE played_at < ?').bind(cutoffMs),
+        env.DB.prepare(
+          "DELETE FROM daily_games WHERE status = 'finished' AND updated_at < ?",
+        ).bind(cutoffMs),
+        env.DB.prepare('DELETE FROM ai_daily_usage WHERE day_utc < ?').bind(aiQuotaCutoffDay),
       ]);
 
       console.log(
         JSON.stringify({
           message: 'weekly_retention_prune_complete',
+          cron: controller.cron,
           cutoffMs,
           identitiesDeleted: deletedIdentities.meta.changes ?? 0,
           playersDeleted: deletedPlayers.meta.changes ?? 0,
           matchesDeleted: deletedMatches.meta.changes ?? 0,
+          dailyGamesDeleted: deletedDailyGames.meta.changes ?? 0,
+          aiUsageDeleted: deletedAiUsage.meta.changes ?? 0,
         }),
       );
     } catch (err) {
       console.error(
         JSON.stringify({
           message: 'weekly_retention_prune_failed',
+          cron: controller.cron,
           error: err instanceof Error ? err.message : String(err),
         }),
       );

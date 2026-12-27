@@ -49,6 +49,12 @@ import {
   type CoachLlmTier,
 } from '../core/ai/CoachLlmService';
 import {
+  DEFAULT_MAX_EDGE_SUMMARIES_PER_DAY,
+  requestEdgeGameSummary,
+  workersAiCoachProvider,
+  type EdgeGameSummaryResponse,
+} from '../core/ai/WorkersAiCoachProvider';
+import {
   formatBlindfoldMoveAnnouncement,
   formatSanForSpeech,
   type SpokenGameStatus,
@@ -80,6 +86,7 @@ import {
   engineLinesToCandidates,
   selectBotPersonalityMove,
 } from '../core/engine/BotPersonalityEngine';
+import { maiaPriorProvider } from '../core/engine/MaiaPriorProvider';
 import {
   getTurnFromFen,
   stockfishService,
@@ -273,6 +280,7 @@ export const ArenaSurface: React.FC = () => {
   const {
     user,
     pwa,
+    cloudUser,
     engineStatus,
     ensureEngineReady,
     arenaIntent,
@@ -408,6 +416,7 @@ export const ArenaSurface: React.FC = () => {
   const voiceVerbosityRef = useRef<VoiceVerbosity>(user.voiceVerbosity ?? 'off');
   const blindfoldModeRef = useRef<boolean>(Boolean(user.blindfoldMode));
   const coachLlmEnabledRef = useRef<boolean>(user.coachLlmEnabled !== false);
+  const maiaPriorEnabledRef = useRef<boolean>(Boolean(user.maiaPriorEnabled));
   const localeRef = useRef(user.locale);
   const prevEvalRef = useRef<{ score: EngineScore; bestMove: string | null; pv: string[] }>({
     score: { type: 'cp', value: 15 },
@@ -425,6 +434,7 @@ export const ArenaSurface: React.FC = () => {
     voiceVerbosityRef.current = user.voiceVerbosity ?? 'off';
     blindfoldModeRef.current = Boolean(user.blindfoldMode);
     coachLlmEnabledRef.current = user.coachLlmEnabled !== false;
+    maiaPriorEnabledRef.current = Boolean(user.maiaPriorEnabled);
     localeRef.current = user.locale;
   }, [
     playerColor,
@@ -435,6 +445,7 @@ export const ArenaSurface: React.FC = () => {
     user.voiceVerbosity,
     user.blindfoldMode,
     user.coachLlmEnabled,
+    user.maiaPriorEnabled,
     user.locale,
   ]);
 
@@ -572,11 +583,15 @@ export const ArenaSurface: React.FC = () => {
   const [labReviewRunning, setLabReviewRunning] = useState<boolean>(false);
   const [labReviewProgress, setLabReviewProgress] = useState<ReviewProgress | null>(null);
   const [labReviewError, setLabReviewError] = useState<string | null>(null);
+  const edgeSummaryAbortRef = useRef<AbortController | null>(null);
+  const [edgeSummaryLoading, setEdgeSummaryLoading] = useState<boolean>(false);
+  const [edgeSummaryResult, setEdgeSummaryResult] = useState<EdgeGameSummaryResponse | null>(null);
 
-  // Clean up any in-flight CAPS review, rush timers, or active speech on unmount
+  // Clean up any in-flight CAPS review, Edge AI summary, rush timers, or active speech on unmount
   useEffect(() => {
     return () => {
       labReviewAbortRef.current?.abort();
+      edgeSummaryAbortRef.current?.abort();
       if (rushTimerRef.current) clearTimeout(rushTimerRef.current);
       webSpeechEngine.stop();
     };
@@ -645,11 +660,44 @@ export const ArenaSurface: React.FC = () => {
   const resetLabReviewState = useCallback(() => {
     labReviewAbortRef.current?.abort();
     labReviewAbortRef.current = null;
+    edgeSummaryAbortRef.current?.abort();
+    edgeSummaryAbortRef.current = null;
     setLabReview(null);
     setLabReviewRunning(false);
     setLabReviewProgress(null);
     setLabReviewError(null);
+    setEdgeSummaryLoading(false);
+    setEdgeSummaryResult(null);
   }, []);
+
+  const handleRequestEdgeSummary = useCallback(async () => {
+    if (!labReview || !cloudUser || !user.workersAiSummaryEnabled || edgeSummaryLoading) {
+      return;
+    }
+    edgeSummaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    edgeSummaryAbortRef.current = controller;
+    setEdgeSummaryLoading(true);
+    try {
+      const response = await requestEdgeGameSummary(
+        {
+          opening: labReview.opening,
+          caps: labReview.caps,
+          turningPoints: labReview.turningPoints,
+          totalPlies: labReview.plies.length,
+        },
+        user.locale,
+        controller.signal,
+      );
+      if (edgeSummaryAbortRef.current === controller) {
+        setEdgeSummaryResult(response);
+      }
+    } finally {
+      if (edgeSummaryAbortRef.current === controller) {
+        setEdgeSummaryLoading(false);
+      }
+    }
+  }, [cloudUser, edgeSummaryLoading, labReview, user.locale, user.workersAiSummaryEnabled]);
 
   const loadPgnIntoLab = useCallback(
     (pgn: string, existingAnalyses?: AnalyzedMoveRecord[]) => {
@@ -1066,6 +1114,9 @@ export const ArenaSurface: React.FC = () => {
       const isChess960 = activeMatchVariantRef.current === 'chess960';
       const selection = await selectBotPersonalityMove(currentFen, activeBot, {
         uciHistory,
+        externalPrior: maiaPriorEnabledRef.current
+          ? maiaPriorProvider.getMovePriors
+          : undefined,
         ...(isChess960
           ? {
               evaluateCandidates: async (evalFen, depth, multiPV) => {
@@ -3645,6 +3696,70 @@ export const ArenaSurface: React.FC = () => {
                       </div>
                       {user.locale === 'es' ? labReview.summaryEs : labReview.summaryEn}
                     </div>
+
+                    {/* Opt-In Tier 3 Workers AI Post-Game Summary (Strictly User-Initiated) */}
+                    {cloudUser && user.workersAiSummaryEnabled && (
+                      <div className="eq-card eq-card--subtle eq-stack-sm" style={{ padding: 12, gap: 8 }}>
+                        <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <span className="eq-display-kicker" style={{ color: 'var(--text-gold)' }}>
+                            {t(user.locale, 'modelsEdgeResultTitle')}
+                          </span>
+                          <span className="eq-badge eq-badge--gold eq-mono">
+                            {tf(user.locale, 'modelsEdgeSummaryRemaining', {
+                              count:
+                                edgeSummaryResult?.remainingToday ??
+                                workersAiCoachProvider.getQuotaState().remainingToday ??
+                                DEFAULT_MAX_EDGE_SUMMARIES_PER_DAY,
+                            })}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--outline eq-btn--sm"
+                          disabled={edgeSummaryLoading || !pwa.isOnline}
+                          onClick={() => void handleRequestEdgeSummary()}
+                        >
+                          <Sparkles size={14} aria-hidden="true" />
+                          {edgeSummaryLoading
+                            ? t(user.locale, 'modelsEdgeGenerating')
+                            : t(user.locale, 'modelsEdgeGenerateBtn')}
+                        </button>
+
+                        {edgeSummaryResult && (
+                          edgeSummaryResult.available && edgeSummaryResult.summary ? (
+                            <p
+                              role="status"
+                              aria-live="polite"
+                              style={{
+                                margin: 0,
+                                fontSize: '0.84rem',
+                                lineHeight: 1.5,
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {edgeSummaryResult.summary}
+                            </p>
+                          ) : (
+                            <p
+                              role="status"
+                              aria-live="polite"
+                              style={{
+                                margin: 0,
+                                fontSize: '0.8rem',
+                                color: 'var(--text-warning)',
+                              }}
+                            >
+                              {edgeSummaryResult.reason === 'quota_exceeded'
+                                ? t(user.locale, 'modelsEdgeQuotaExceeded')
+                                : edgeSummaryResult.reason === 'unauthenticated'
+                                  ? t(user.locale, 'modelsEdgeUnauthenticated')
+                                  : t(user.locale, 'modelsEdgeUnavailableNote')}
+                            </p>
+                          )
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : !labReviewRunning ? (
                   <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
