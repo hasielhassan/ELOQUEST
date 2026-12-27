@@ -23,6 +23,7 @@ import type {
   Puzzle,
   SquareBadge,
 } from '../core/storage/types';
+import { narrateWrongDrillMove } from '../core/training/CoachAdvisor';
 import { getDueCardIds, getMasteryPercent } from '../core/training/SrsScheduler';
 import academyBookImg from '../assets/academy-book.webp';
 import { Modal } from '../design-system/components/Modal';
@@ -47,9 +48,9 @@ export const LearnSurface: React.FC = () => {
     ensureEngineReady,
     setMethodology,
     recordPuzzleResult,
+    updatePuzzleRating,
     updateUser,
     addXp,
-    adjustElo,
   } = useApp();
 
   const es = user.locale === 'es';
@@ -72,11 +73,16 @@ export const LearnSurface: React.FC = () => {
   const [locked, setLocked] = useState<boolean>(false);
   const [puzzleMistakes, setPuzzleMistakes] = useState<number>(0);
   const [totalMistakes, setTotalMistakes] = useState<number>(0);
+  const [puzzleRated, setPuzzleRated] = useState<boolean>(false);
+  const [lastRatingDelta, setLastRatingDelta] = useState<number | null>(null);
+  const [sessionRatingDelta, setSessionRatingDelta] = useState<number>(0);
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState<boolean>(false);
   const [completionModal, setCompletionModal] = useState<{
     title: string;
     xp: number;
     mistakes: number;
+    puzzleRating: number;
+    ratingDelta: number;
   } | null>(null);
 
   const allPuzzleIds = useMemo(() => PUZZLE_BANK.map((p) => p.id), []);
@@ -99,6 +105,8 @@ export const LearnSurface: React.FC = () => {
     setPuzzleSolved(false);
     setLocked(false);
     setPuzzleMistakes(0);
+    setPuzzleRated(false);
+    setLastRatingDelta(null);
   };
 
   const startSession = (next: ActiveSession) => {
@@ -109,6 +117,7 @@ export const LearnSurface: React.FC = () => {
     setSession(next);
     setPuzzleIdx(0);
     setTotalMistakes(0);
+    setSessionRatingDelta(0);
     loadPuzzleInSession(next.puzzles[0]);
   };
 
@@ -188,10 +197,25 @@ export const LearnSurface: React.FC = () => {
       if (locked || puzzleSolved) return;
       const uci = `${from}${to}${promotion || ''}`;
       const expected = currentPuzzle.moves[moveStep];
+      if (!expected) return;
 
-      if (uci === expected || uci.slice(0, 4) === expected) {
+      const probeRules = new ChessRules(fen);
+      const playedInfo = probeRules.makeMove(from, to, promotion);
+      const isExactExpected =
+        expected.length === 5
+          ? uci === expected
+          : uci === expected || uci.slice(0, 4) === expected;
+      const isImmediateMate = Boolean(
+        playedInfo && probeRules.getStatus().type === 'checkmate',
+      );
+
+      if (isExactExpected || isImmediateMate) {
         const rules = new ChessRules(fen);
-        rules.makeUciMove(expected);
+        if (isExactExpected) {
+          rules.makeUciMove(expected);
+        } else {
+          rules.makeMove(from, to, promotion);
+        }
         setFen(rules.fen());
         setLastMove({ from, to });
         setArrows([]);
@@ -208,7 +232,7 @@ export const LearnSurface: React.FC = () => {
         const nextStep = moveStep + 1;
         setMoveStep(nextStep);
 
-        if (nextStep < currentPuzzle.moves.length) {
+        if (!isImmediateMate && nextStep < currentPuzzle.moves.length) {
           setLocked(true);
           setCoachText(
             es
@@ -228,17 +252,44 @@ export const LearnSurface: React.FC = () => {
         } else {
           setPuzzleSolved(true);
           recordPuzzleResult(currentPuzzle.id, puzzleMistakes);
-          setCoachText(currentPuzzle.coachSuccess[user.locale]);
+          if (!puzzleRated) {
+            const res = updatePuzzleRating(currentPuzzle.elo, 120, true);
+            setPuzzleRated(true);
+            setLastRatingDelta(res.delta);
+            setSessionRatingDelta((prev) => prev + res.delta);
+          }
+          setCoachText(
+            isImmediateMate && !isExactExpected
+              ? t(user.locale, 'puzzleMateAccepted')
+              : currentPuzzle.coachSuccess[user.locale],
+          );
         }
       } else {
         setPuzzleMistakes((m) => m + 1);
         setTotalMistakes((m) => m + 1);
+        if (!puzzleRated) {
+          const res = updatePuzzleRating(currentPuzzle.elo, 120, false);
+          setPuzzleRated(true);
+          setLastRatingDelta(res.delta);
+          setSessionRatingDelta((prev) => prev + res.delta);
+        }
         soundEngine.play('error');
         setBadge({ square: to, symbol: '?', color: '#d64545' });
+        const expectedSan = new ChessRules(fen).uciLineToSan([expected], 1)[0];
         setCoachText(
-          es
-            ? 'Imprecisión: esa jugada no aprovecha la táctica. Prueba otra casilla o pide una pista.'
-            : 'Inaccuracy: that misses the tactical strike. Try another square or ask for a hint.',
+          narrateWrongDrillMove(
+            {
+              fenBefore: fen,
+              fenAfter: playedInfo ? probeRules.fen() : undefined,
+              playedUci: uci,
+              playedSan: playedInfo?.san ?? uci,
+              expectedUci: expected,
+              expectedSan,
+              motifHint: currentPuzzle.theme[user.locale],
+              revealSolution: false,
+            },
+            user.locale,
+          ),
         );
       }
     };
@@ -259,12 +310,13 @@ export const LearnSurface: React.FC = () => {
           }));
         }
         addXp(session.xpReward, session.title);
-        adjustElo(12);
         soundEngine.play('victory');
         setCompletionModal({
           title: session.title,
           xp: session.xpReward,
           mistakes: totalMistakes,
+          puzzleRating: user.puzzleRating ?? user.elo,
+          ratingDelta: sessionRatingDelta,
         });
         setConfirmLeaveOpen(false);
         setSession(null);
@@ -316,9 +368,29 @@ export const LearnSurface: React.FC = () => {
               <span className="eq-badge eq-badge--coral">
                 {currentPuzzle.theme[user.locale]} · Elo {currentPuzzle.elo}
               </span>
-              <span className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-gold)' }}>
-                +{session.xpReward} XP
-              </span>
+              <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <span
+                  className="eq-badge eq-badge--forest eq-mono"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  aria-live="polite"
+                >
+                  {t(user.locale, 'puzzleRatingLabel')}: {user.puzzleRating ?? user.elo}
+                  {lastRatingDelta !== null && (
+                    <span
+                      style={{
+                        color:
+                          lastRatingDelta >= 0 ? 'var(--text-accent)' : 'var(--text-danger)',
+                        marginLeft: 4,
+                      }}
+                    >
+                      {lastRatingDelta >= 0 ? `+${lastRatingDelta}` : lastRatingDelta}
+                    </span>
+                  )}
+                </span>
+                <span className="eq-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-gold)' }}>
+                  +{session.xpReward} XP
+                </span>
+              </div>
             </div>
 
             <div>
@@ -918,9 +990,25 @@ export const LearnSurface: React.FC = () => {
                 </div>
               </div>
               <div className="eq-card eq-card--subtle">
-                <div className="eq-display-kicker">Elo</div>
-                <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-accent)' }}>
-                  +12
+                <div className="eq-display-kicker">{t(user.locale, 'puzzleRatingLabel')}</div>
+                <div
+                  className="eq-mono"
+                  style={{
+                    fontSize: '1.35rem',
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    color:
+                      completionModal.ratingDelta >= 0
+                        ? 'var(--text-accent)'
+                        : 'var(--text-danger)',
+                  }}
+                >
+                  {completionModal.puzzleRating}{' '}
+                  <span style={{ fontSize: '0.9rem' }}>
+                    ({completionModal.ratingDelta >= 0
+                      ? `+${completionModal.ratingDelta}`
+                      : completionModal.ratingDelta})
+                  </span>
                 </div>
               </div>
             </div>

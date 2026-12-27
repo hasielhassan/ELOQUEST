@@ -8,6 +8,31 @@ import { parseBestMoveLine, parseInfoLine } from './UciParser';
 
 export type EngineStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+export const STOCKFISH_WORKER_PATH = 'engine/stockfish-19-lite-single.js';
+export const MIN_ENGINE_DEPTH = 1;
+export const MAX_ENGINE_DEPTH = 20;
+export const MIN_ENGINE_MULTIPV = 1;
+export const MAX_ENGINE_MULTIPV = 12;
+
+export function getStockfishWorkerUrl(): string {
+  return assetUrl(STOCKFISH_WORKER_PATH);
+}
+
+export function clampEngineMultiPV(value?: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 1;
+  return Math.max(MIN_ENGINE_MULTIPV, Math.min(MAX_ENGINE_MULTIPV, n));
+}
+
+export function clampEngineDepth(value?: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 12;
+  return Math.max(MIN_ENGINE_DEPTH, Math.min(MAX_ENGINE_DEPTH, n));
+}
+
+export function getTurnFromFen(fen: string): PieceColor {
+  const parts = fen.trim().split(/\s+/);
+  return parts[1] === 'b' ? 'b' : 'w';
+}
+
 export interface AnalyzeOptions {
   fen: string;
   depth?: number;
@@ -94,7 +119,7 @@ class StockfishClient {
           throw new Error('Web Workers are not supported in this browser.');
         }
 
-        const workerUrl = assetUrl('engine/stockfish-19-lite-single.js');
+        const workerUrl = getStockfishWorkerUrl();
         worker = new Worker(workerUrl);
         this.worker = worker;
 
@@ -227,9 +252,8 @@ class StockfishClient {
           await this.init();
           if (!this.worker) throw new Error('Stockfish unavailable');
 
-          const parts = options.fen.trim().split(/\s+/);
-          const turn: PieceColor = parts[1] === 'b' ? 'b' : 'w';
-          const multiPV = Math.max(1, Math.min(4, options.multiPV ?? 1));
+          const turn: PieceColor = getTurnFromFen(options.fen);
+          const multiPV = clampEngineMultiPV(options.multiPV);
 
           this.send(`setoption name MultiPV value ${multiPV}`);
 
@@ -277,7 +301,7 @@ class StockfishClient {
             if (options.movetimeMs) {
               this.send(`go movetime ${options.movetimeMs}`);
             } else {
-              const depth = Math.max(1, Math.min(20, options.depth ?? 12));
+              const depth = clampEngineDepth(options.depth);
               this.send(`go depth ${depth}`);
             }
           });

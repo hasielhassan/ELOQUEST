@@ -29,6 +29,7 @@ export interface SeatInfo {
   pvpRd: number;
   pvpGames: number;
   connected: boolean;
+  disconnectedAt?: number | null;
 }
 
 export interface OnlineMoveEntry {
@@ -67,6 +68,10 @@ export interface RoomState {
   whiteMs: number;
   blackMs: number;
   turnStartedAt: number | null;
+  lagBankMs?: {
+    w: number;
+    b: number;
+  };
   seats: {
     w: SeatInfo | null;
     b: SeatInfo | null;
@@ -75,7 +80,7 @@ export interface RoomState {
   drawOfferBy: PieceColor | null;
   rematchVotes: PieceColor[];
   winner: PieceColor | null;
-  result: 'white' | 'black' | 'draw' | null;
+  result: 'white' | 'black' | 'draw' | 'aborted' | null;
   termination: string | null;
   ratingUpdate: RatingUpdateSummary | null;
   ratedRecorded: boolean;
@@ -87,6 +92,7 @@ export interface PublicSeatView {
   tag: string | null;
   pvpElo: number;
   connected: boolean;
+  disconnectedAt?: number | null;
 }
 
 export interface RoomInfoDto {
@@ -121,6 +127,7 @@ interface WsAttachment extends VerifiedCallerIdentity {
   seatToken: string | null;
   connectionId: string;
   pendingReclaim?: boolean;
+  rttMs?: number;
 }
 
 interface ClientWsMessage {
@@ -138,17 +145,24 @@ interface ClientWsMessage {
   from?: string;
   to?: string;
   promotion?: PromotionPiece;
+  t0?: number;
+  rttMs?: number;
 }
 
 const WAITING_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 const FINISHED_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
 const ACTIVE_ABANDONED_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
+const FIRST_MOVE_ABORT_MS = 30_000; // 30 seconds for first 2 plies in timed matches
+const DISCONNECT_ABANDON_MS = 60_000; // 60 seconds disconnected -> abandonment claimable
+
+const MAX_LAG_BANK_MS = 8_000;
+const MAX_LAG_CREDIT_PER_MOVE_MS = 400;
 
 const MAX_SOCKETS_PER_ROOM = 24; // 2 players + up to 22 spectators
 const MAX_SPECTATORS_PER_ROOM = 22;
 const MAX_WS_MESSAGE_BYTES = 4096;
 const WS_RATE_LIMIT_WINDOW_MS = 10_000;
-const WS_RATE_LIMIT_MAX_MESSAGES = 25;
+const WS_RATE_LIMIT_MAX_MESSAGES = 35;
 
 const MIN_RATED_PLIES = 8;
 const MAX_RATED_GAMES_PER_PAIR_24H = 3;
@@ -156,6 +170,7 @@ const PAIR_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export class MatchRoom extends DurableObject<Env> {
   private readonly rateLimits = new Map<string, { count: number; windowStartMs: number }>();
+  private readonly lagCompMs = new Map<PieceColor, number>();
   private readonly textEncoder = new TextEncoder();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -240,6 +255,7 @@ export class MatchRoom extends DurableObject<Env> {
       pvpRd: caller.pvpRd,
       pvpGames: caller.pvpGames,
       connected: true,
+      disconnectedAt: null,
     };
 
     let assignedRole: 'w' | 'b' | 'spectator' = 'spectator';
@@ -273,6 +289,7 @@ export class MatchRoom extends DurableObject<Env> {
       state.status = 'active';
       state.startedAt = nowMs;
       state.turnStartedAt = nowMs;
+      state.lagBankMs = { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS };
       state.ratedActive = Boolean(
         state.ratedRequested &&
           state.seats.w.authenticated &&
@@ -294,6 +311,7 @@ export class MatchRoom extends DurableObject<Env> {
       tag: seat.tag,
       pvpElo: seat.pvpElo,
       connected: seat.connected,
+      disconnectedAt: seat.disconnectedAt ?? null,
     };
   }
 
@@ -328,30 +346,76 @@ export class MatchRoom extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(nowMs + FINISHED_EXPIRY_MS);
       return;
     }
-    if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0) {
-      const clocks = this.computeLiveClocks(state, nowMs);
-      const remaining = state.turn === 'w' ? clocks.whiteMs : clocks.blackMs;
-      await this.ctx.storage.setAlarm(nowMs + Math.max(500, remaining + 250));
-      return;
+
+    const deadlines: number[] = [];
+    if (state.status === 'active' && state.baseSeconds > 0) {
+      // First-move auto-abort alarm (30s) when fewer than 2 plies have been played
+      if (state.moves.length < 2) {
+        const anchor = state.turnStartedAt ?? state.startedAt ?? state.updatedAt;
+        deadlines.push(anchor + FIRST_MOVE_ABORT_MS + 100);
+      }
+
+      // Active clock flag alarm with small grace for bounded lag compensation
+      if (state.moves.length > 0) {
+        const clocks = this.computeLiveClocks(state, nowMs);
+        const remaining = state.turn === 'w' ? clocks.whiteMs : clocks.blackMs;
+        deadlines.push(nowMs + Math.max(500, remaining + MAX_LAG_CREDIT_PER_MOVE_MS + 50));
+      }
+
+      // Disconnect abandonment alarm (60s) when a seat is offline during a timed match
+      for (const seat of [state.seats.w, state.seats.b]) {
+        if (seat && !seat.connected && typeof seat.disconnectedAt === 'number') {
+          deadlines.push(seat.disconnectedAt + DISCONNECT_ABANDON_MS + 250);
+        }
+      }
     }
+
     const remainingAbandonedMs = Math.max(
       60_000,
       ACTIVE_ABANDONED_EXPIRY_MS - Math.max(0, nowMs - state.updatedAt),
     );
-    await this.ctx.storage.setAlarm(nowMs + remainingAbandonedMs);
+    deadlines.push(nowMs + remainingAbandonedMs);
+
+    const earliest = Math.min(...deadlines);
+    await this.ctx.storage.setAlarm(Math.max(nowMs + 250, earliest));
   }
 
-  private refreshConnectedFlags(state: RoomState): void {
+  private refreshConnectedFlags(
+    state: RoomState,
+    nowMs = Date.now(),
+    excludeWs?: WebSocket,
+  ): void {
     const sockets = this.ctx.getWebSockets();
     let whiteConnected = false;
     let blackConnected = false;
     for (const ws of sockets) {
+      if (excludeWs && ws === excludeWs) continue;
       const att = ws.deserializeAttachment() as WsAttachment | null;
       if (att?.role === 'w') whiteConnected = true;
       if (att?.role === 'b') blackConnected = true;
     }
-    if (state.seats.w) state.seats.w.connected = whiteConnected;
-    if (state.seats.b) state.seats.b.connected = blackConnected;
+    if (state.seats.w) {
+      if (whiteConnected) {
+        state.seats.w.connected = true;
+        state.seats.w.disconnectedAt = null;
+      } else {
+        if (state.seats.w.connected || state.seats.w.disconnectedAt == null) {
+          state.seats.w.disconnectedAt = nowMs;
+        }
+        state.seats.w.connected = false;
+      }
+    }
+    if (state.seats.b) {
+      if (blackConnected) {
+        state.seats.b.connected = true;
+        state.seats.b.disconnectedAt = null;
+      } else {
+        if (state.seats.b.connected || state.seats.b.disconnectedAt == null) {
+          state.seats.b.disconnectedAt = nowMs;
+        }
+        state.seats.b.connected = false;
+      }
+    }
   }
 
   private buildSnapshotPayload(
@@ -379,6 +443,7 @@ export class MatchRoom extends DurableObject<Env> {
         turn: state.turn,
         whiteMs: clocks.whiteMs,
         blackMs: clocks.blackMs,
+        turnStartedAt: state.turnStartedAt,
         clockRunning:
           state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0,
         white: this.toPublicSeat(state.seats.w),
@@ -394,10 +459,11 @@ export class MatchRoom extends DurableObject<Env> {
     };
   }
 
-  private broadcastState(state: RoomState): void {
-    this.refreshConnectedFlags(state);
+  private broadcastState(state: RoomState, excludeWs?: WebSocket): void {
     const nowMs = Date.now();
+    this.refreshConnectedFlags(state, nowMs, excludeWs);
     for (const ws of this.ctx.getWebSockets()) {
+      if (excludeWs && ws === excludeWs) continue;
       const att = ws.deserializeAttachment() as WsAttachment | null;
       const role = att?.role ?? 'spectator';
       const token = att?.seatToken ?? null;
@@ -409,9 +475,37 @@ export class MatchRoom extends DurableObject<Env> {
     }
   }
 
+  private broadcastMoveApplied(
+    state: RoomState,
+    move: OnlineMoveEntry,
+    nowMs: number,
+  ): void {
+    const frame = JSON.stringify({
+      type: 'move_applied',
+      move,
+      fen: state.fen,
+      turn: state.turn,
+      status: state.status,
+      result: state.result,
+      endReason: state.termination,
+      moveCount: state.moves.length,
+      whiteMs: state.whiteMs,
+      blackMs: state.blackMs,
+      turnStartedAt: state.turnStartedAt,
+      serverTime: nowMs,
+    });
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(frame);
+      } catch {
+        // Ignore broken sockets; close event cleans them up
+      }
+    }
+  }
+
   private async finalizeGame(
     state: RoomState,
-    result: 'white' | 'black' | 'draw',
+    result: 'white' | 'black' | 'draw' | 'aborted',
     termination: string,
     nowMs = Date.now(),
   ): Promise<void> {
@@ -429,13 +523,14 @@ export class MatchRoom extends DurableObject<Env> {
     state.termination = termination;
 
     // Server-verified PvP rating update in D1 (with anti-win-trading guards):
-    // Requires ratedActive, distinct authenticated cloud players, (>= 8 plies OR checkmate),
-    // and at most 3 rated games between the exact same pair in the last 24 hours.
+    // Requires non-aborted result, ratedActive, distinct authenticated cloud players,
+    // (>= 8 plies OR checkmate), and at most 3 rated games between the exact same pair in 24h.
     const white = state.seats.w;
     const black = state.seats.b;
     const sufficientGameLength =
       state.moves.length >= MIN_RATED_PLIES || termination === 'checkmate';
     const eligibleForRating =
+      result !== 'aborted' &&
       state.ratedActive &&
       !state.ratedRecorded &&
       sufficientGameLength &&
@@ -643,6 +738,7 @@ export class MatchRoom extends DurableObject<Env> {
       whiteMs: baseMs,
       blackMs: baseMs,
       turnStartedAt: null,
+      lagBankMs: { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS },
       seats: { w: null, b: null },
       moves: [],
       drawOfferBy: null,
@@ -743,6 +839,7 @@ export class MatchRoom extends DurableObject<Env> {
       assignedToken = state.seats.w.seatToken;
       state.seats.w.displayName = displayName;
       state.seats.w.connected = true;
+      state.seats.w.disconnectedAt = null;
     } else if (
       authenticated &&
       playerId &&
@@ -753,6 +850,7 @@ export class MatchRoom extends DurableObject<Env> {
       assignedToken = state.seats.b.seatToken;
       state.seats.b.displayName = displayName;
       state.seats.b.connected = true;
+      state.seats.b.disconnectedAt = null;
     } else if (reclaiming) {
       // Defer seat assignment until the client sends `{ type: 'auth', seatToken }` over the open socket
       // so a refreshing guest in a waiting room does not accidentally claim the opponent's seat.
@@ -821,7 +919,36 @@ export class MatchRoom extends DurableObject<Env> {
     }
 
     if (payload.type === 'ping') {
-      ws.send(JSON.stringify({ type: 'pong', serverTime: nowMs }));
+      if (
+        typeof payload.rttMs === 'number' &&
+        Number.isFinite(payload.rttMs) &&
+        payload.rttMs >= 0
+      ) {
+        const clampedSample = Math.min(2000, Math.max(0, payload.rttMs));
+        const prevRtt =
+          att.rttMs ??
+          (att.role === 'w' || att.role === 'b'
+            ? this.lagCompMs.get(att.role)
+            : undefined);
+        const smoothedRtt =
+          prevRtt === undefined
+            ? Math.round(clampedSample)
+            : Math.round(prevRtt * 0.7 + clampedSample * 0.3);
+
+        ws.serializeAttachment({ ...att, rttMs: smoothedRtt });
+        if (att.role === 'w' || att.role === 'b') {
+          this.lagCompMs.set(att.role, smoothedRtt);
+        }
+      }
+
+      const pong: { type: 'pong'; serverTime: number; t0?: number } = {
+        type: 'pong',
+        serverTime: nowMs,
+      };
+      if (typeof payload.t0 === 'number' && Number.isFinite(payload.t0)) {
+        pong.t0 = payload.t0;
+      }
+      ws.send(JSON.stringify(pong));
       return;
     }
 
@@ -865,6 +992,7 @@ export class MatchRoom extends DurableObject<Env> {
           matchedToken = state.seats.w.seatToken;
           state.seats.w.displayName = att.displayName;
           state.seats.w.connected = true;
+          state.seats.w.disconnectedAt = null;
         } else if (
           canReclaimBlack &&
           state.seats.b &&
@@ -874,6 +1002,7 @@ export class MatchRoom extends DurableObject<Env> {
           matchedToken = state.seats.b.seatToken;
           state.seats.b.displayName = att.displayName;
           state.seats.b.connected = true;
+          state.seats.b.disconnectedAt = null;
         }
       }
 
@@ -884,6 +1013,9 @@ export class MatchRoom extends DurableObject<Env> {
           seatToken: matchedToken,
           pendingReclaim: false,
         });
+        if (att.rttMs !== undefined) {
+          this.lagCompMs.set(matchedRole, att.rttMs);
+        }
         this.saveState(state);
         await this.scheduleNextAlarm(state);
         this.broadcastState(state);
@@ -932,16 +1064,37 @@ export class MatchRoom extends DurableObject<Env> {
         return;
       }
 
-      // Check clock timeout before applying move
-      const clocks = this.computeLiveClocks(state, nowMs);
-      if (state.baseSeconds > 0 && state.moves.length > 0) {
-        if (role === 'w' && clocks.whiteMs <= 0) {
-          await this.finalizeGame(state, 'black', 'timeout', nowMs);
-          return;
-        }
-        if (role === 'b' && clocks.blackMs <= 0) {
-          await this.finalizeGame(state, 'white', 'timeout', nowMs);
-          return;
+      // Compute bounded lag-compensated clock deduction for timed moves after ply 0
+      const lagBank = state.lagBankMs ?? { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS };
+      let nextWhiteMs = state.whiteMs;
+      let nextBlackMs = state.blackMs;
+      let appliedLagCredit = 0;
+
+      if (state.baseSeconds > 0 && state.moves.length > 0 && state.turnStartedAt !== null) {
+        const rawElapsed = Math.max(0, nowMs - state.turnStartedAt);
+        const smoothedRtt = att.rttMs ?? this.lagCompMs.get(role) ?? 0;
+        const estimatedOneWayLagMs = Math.max(0, Math.round(smoothedRtt / 2));
+        const seatLagBankRemaining = Math.max(0, lagBank[role]);
+        appliedLagCredit = Math.min(
+          rawElapsed,
+          estimatedOneWayLagMs,
+          MAX_LAG_CREDIT_PER_MOVE_MS,
+          seatLagBankRemaining,
+        );
+        const effectiveElapsed = Math.max(0, rawElapsed - appliedLagCredit);
+
+        if (role === 'w') {
+          nextWhiteMs = Math.max(0, state.whiteMs - effectiveElapsed);
+          if (nextWhiteMs <= 0) {
+            await this.finalizeGame(state, 'black', 'timeout', nowMs);
+            return;
+          }
+        } else {
+          nextBlackMs = Math.max(0, state.blackMs - effectiveElapsed);
+          if (nextBlackMs <= 0) {
+            await this.finalizeGame(state, 'white', 'timeout', nowMs);
+            return;
+          }
         }
       }
 
@@ -962,12 +1115,14 @@ export class MatchRoom extends DurableObject<Env> {
         return;
       }
 
-      // Update authoritative clocks with Fischer increment
-      let nextWhiteMs = clocks.whiteMs;
-      let nextBlackMs = clocks.blackMs;
-      if (state.baseSeconds > 0 && state.incrementSeconds > 0 && state.moves.length > 0) {
-        if (role === 'w') nextWhiteMs += state.incrementSeconds * 1000;
-        else nextBlackMs += state.incrementSeconds * 1000;
+      // Deduct consumed lag credit from the moving seat's lag bank and apply Fischer increment
+      if (state.baseSeconds > 0 && state.moves.length > 0) {
+        lagBank[role] = Math.max(0, lagBank[role] - appliedLagCredit);
+        state.lagBankMs = lagBank;
+        if (state.incrementSeconds > 0) {
+          if (role === 'w') nextWhiteMs += state.incrementSeconds * 1000;
+          else nextBlackMs += state.incrementSeconds * 1000;
+        }
       }
 
       const nextFen = rules.fen();
@@ -1005,7 +1160,7 @@ export class MatchRoom extends DurableObject<Env> {
 
       this.saveState(state);
       await this.scheduleNextAlarm(state);
-      this.broadcastState(state);
+      this.broadcastMoveApplied(state, entry, nowMs);
       return;
     }
 
@@ -1040,11 +1195,30 @@ export class MatchRoom extends DurableObject<Env> {
     }
 
     if (payload.type === 'claim_timeout' && state.status === 'active' && state.baseSeconds > 0) {
-      const clocks = this.computeLiveClocks(state, nowMs);
-      if (clocks.whiteMs <= 0) {
-        await this.finalizeGame(state, 'black', 'timeout', nowMs);
-      } else if (clocks.blackMs <= 0) {
-        await this.finalizeGame(state, 'white', 'timeout', nowMs);
+      if (state.moves.length > 0) {
+        const clocks = this.computeLiveClocks(state, nowMs);
+        if (clocks.whiteMs <= 0) {
+          await this.finalizeGame(state, 'black', 'timeout', nowMs);
+          return;
+        }
+        if (clocks.blackMs <= 0) {
+          await this.finalizeGame(state, 'white', 'timeout', nowMs);
+          return;
+        }
+      }
+
+      // Allow claiming abandonment victory after opponent has been disconnected for >= 60s
+      this.refreshConnectedFlags(state, nowMs);
+      const opponentRole: PieceColor = role === 'w' ? 'b' : 'w';
+      const oppSeat = state.seats[opponentRole];
+      if (
+        oppSeat &&
+        !oppSeat.connected &&
+        typeof oppSeat.disconnectedAt === 'number' &&
+        nowMs - oppSeat.disconnectedAt >= DISCONNECT_ABANDON_MS
+      ) {
+        const winner = role === 'w' ? 'white' : 'black';
+        await this.finalizeGame(state, winner, 'abandonment', nowMs);
       }
       return;
     }
@@ -1064,6 +1238,12 @@ export class MatchRoom extends DurableObject<Env> {
         const prevB = state.seats.b;
         state.seats.w = prevB;
         state.seats.b = prevW;
+
+        const prevWRtt = this.lagCompMs.get('w');
+        const prevBRtt = this.lagCompMs.get('b');
+        this.lagCompMs.clear();
+        if (prevBRtt !== undefined) this.lagCompMs.set('w', prevBRtt);
+        if (prevWRtt !== undefined) this.lagCompMs.set('b', prevWRtt);
 
         for (const sock of this.ctx.getWebSockets()) {
           const sockAtt = sock.deserializeAttachment() as WsAttachment | null;
@@ -1085,6 +1265,7 @@ export class MatchRoom extends DurableObject<Env> {
         state.whiteMs = baseMs;
         state.blackMs = baseMs;
         state.turnStartedAt = nowMs;
+        state.lagBankMs = { w: MAX_LAG_BANK_MS, b: MAX_LAG_BANK_MS };
         state.moves = [];
         state.drawOfferBy = null;
         state.rematchVotes = [];
@@ -1115,7 +1296,11 @@ export class MatchRoom extends DurableObject<Env> {
     }
     const state = this.loadState();
     if (!state) return;
-    this.broadcastState(state);
+    const nowMs = Date.now();
+    this.refreshConnectedFlags(state, nowMs, ws);
+    this.saveState(state);
+    await this.scheduleNextAlarm(state);
+    this.broadcastState(state, ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
@@ -1125,15 +1310,30 @@ export class MatchRoom extends DurableObject<Env> {
     }
     const state = this.loadState();
     if (!state) return;
-    this.broadcastState(state);
+    const nowMs = Date.now();
+    this.refreshConnectedFlags(state, nowMs, ws);
+    this.saveState(state);
+    await this.scheduleNextAlarm(state);
+    this.broadcastState(state, ws);
   }
 
-  /** Alarm handler: enforces exact clock timeouts and purges stale/abandoned rooms. */
+  /** Alarm handler: enforces first-move auto-abort, clock timeouts, disconnect abandonment, and room cleanup. */
   override async alarm(): Promise<void> {
     const state = this.loadState();
     if (!state) return;
 
     const nowMs = Date.now();
+
+    // 1. First-move auto-abort (30s) in timed games with < 2 plies played (unrated)
+    if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length < 2) {
+      const anchor = state.turnStartedAt ?? state.startedAt ?? state.updatedAt;
+      if (nowMs - anchor >= FIRST_MOVE_ABORT_MS) {
+        await this.finalizeGame(state, 'aborted', 'aborted', nowMs);
+        return;
+      }
+    }
+
+    // 2. Authoritative clock timeout
     if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length > 0) {
       const clocks = this.computeLiveClocks(state, nowMs);
       if (clocks.whiteMs <= 0) {
@@ -1142,6 +1342,33 @@ export class MatchRoom extends DurableObject<Env> {
       }
       if (clocks.blackMs <= 0) {
         await this.finalizeGame(state, 'white', 'timeout', nowMs);
+        return;
+      }
+    }
+
+    // 3. Disconnect abandonment (60s) when one player is offline and opponent remains connected
+    if (state.status === 'active' && state.baseSeconds > 0 && state.moves.length >= 2) {
+      this.refreshConnectedFlags(state, nowMs);
+      const wSeat = state.seats.w;
+      const bSeat = state.seats.b;
+      if (
+        wSeat &&
+        !wSeat.connected &&
+        typeof wSeat.disconnectedAt === 'number' &&
+        nowMs - wSeat.disconnectedAt >= DISCONNECT_ABANDON_MS &&
+        bSeat?.connected
+      ) {
+        await this.finalizeGame(state, 'black', 'abandonment', nowMs);
+        return;
+      }
+      if (
+        bSeat &&
+        !bSeat.connected &&
+        typeof bSeat.disconnectedAt === 'number' &&
+        nowMs - bSeat.disconnectedAt >= DISCONNECT_ABANDON_MS &&
+        wSeat?.connected
+      ) {
+        await this.finalizeGame(state, 'white', 'abandonment', nowMs);
         return;
       }
     }

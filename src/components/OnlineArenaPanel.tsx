@@ -20,6 +20,7 @@ import { MoveHistoryPanel } from './MoveHistoryPanel';
 import { PlayerStrip } from './PlayerStrip';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { ChessRules, STARTING_FEN } from '../core/chess/ChessRules';
+import { isPremoveExecutable, type PremoveSpec } from '../core/chess/premove';
 import { cloudService } from '../core/cloud/CloudService';
 import {
   OnlineMatchClient,
@@ -46,11 +47,18 @@ interface TimeControlOption {
 }
 
 const ONLINE_TIME_CONTROLS: TimeControlOption[] = [
-  { id: '3+2', label: '3+2 Blitz', baseSeconds: 180, incrementSeconds: 2 },
-  { id: '10+0', label: '10 min', baseSeconds: 600, incrementSeconds: 0 },
+  { id: '1+0', label: '1+0', baseSeconds: 60, incrementSeconds: 0 },
+  { id: '2+1', label: '2+1', baseSeconds: 120, incrementSeconds: 1 },
+  { id: '3+0', label: '3+0', baseSeconds: 180, incrementSeconds: 0 },
+  { id: '3+2', label: '3+2', baseSeconds: 180, incrementSeconds: 2 },
+  { id: '5+0', label: '5+0', baseSeconds: 300, incrementSeconds: 0 },
+  { id: '10+0', label: '10+0', baseSeconds: 600, incrementSeconds: 0 },
   { id: '15+10', label: '15+10', baseSeconds: 900, incrementSeconds: 10 },
   { id: '0+0', label: 'Unlimited', baseSeconds: 0, incrementSeconds: 0 },
 ];
+
+const DEFAULT_ONLINE_TC = ONLINE_TIME_CONTROLS[5]; // 10+0
+const LOW_CLOCK_TICK_THRESHOLD_MS = 20_000;
 
 function formatOnlineTermination(termination: string | null | undefined, locale: Locale): string {
   const es = locale === 'es';
@@ -73,6 +81,10 @@ function formatOnlineTermination(termination: string | null | undefined, locale:
     case 'timeout':
     case 'time_out':
       return es ? 'Tiempo agotado' : 'Time out';
+    case 'abandonment':
+      return es ? 'Abandono por desconexión' : 'Abandoned';
+    case 'aborted':
+      return es ? 'Partida abortada' : 'Match aborted';
     case 'resign':
     case 'resignation':
       return es ? 'Abandono' : 'Resignation';
@@ -109,7 +121,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
   const es = user.locale === 'es';
   const roomCodeInputId = useId();
-  const [timeControl, setTimeControl] = useState<TimeControlOption>(ONLINE_TIME_CONTROLS[1]);
+  const [timeControl, setTimeControl] = useState<TimeControlOption>(DEFAULT_ONLINE_TC);
   const [sidePref, setSidePref] = useState<'w' | 'b' | 'random'>('random');
   const [ratedToggle, setRatedToggle] = useState<boolean>(true);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
@@ -126,22 +138,35 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
   const [liveWhiteMs, setLiveWhiteMs] = useState<number>(600_000);
   const [liveBlackMs, setLiveBlackMs] = useState<number>(600_000);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [premove, setPremove] = useState<PremoveSpec | null>(null);
 
+  const premoveRef = useRef<PremoveSpec | null>(null);
   const lastMovesLenRef = useRef<number>(0);
   const savedFinishedKeyRef = useRef<string>('');
+  const clockOffsetMsRef = useRef<number>(0);
+  const telemetryCalibratedRef = useRef<boolean>(false);
+  const timeoutClaimedKeyRef = useRef<string>('');
   const clockAnchorRef = useRef<{
     whiteMs: number;
     blackMs: number;
-    receivedAt: number;
+    serverAnchorMs: number;
     running: boolean;
     turn: PieceColor;
+    movesCount: number;
   }>({
     whiteMs: 600_000,
     blackMs: 600_000,
-    receivedAt: 0,
+    serverAnchorMs: 0,
     running: false,
     turn: 'w',
+    movesCount: 0,
   });
+
+  const updatePremove = useCallback((next: PremoveSpec | null) => {
+    premoveRef.current = next;
+    setPremove(next);
+  }, []);
 
   const ratedEnabled = Boolean(cloudUser) && ratedToggle;
 
@@ -153,9 +178,14 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     setConnStatus('idle');
     setViewPly(0);
     setConfirmAction(null);
+    setLatencyMs(null);
+    updatePremove(null);
     lastMovesLenRef.current = 0;
     savedFinishedKeyRef.current = '';
-  }, []);
+    clockOffsetMsRef.current = 0;
+    telemetryCalibratedRef.current = false;
+    timeoutClaimedKeyRef.current = '';
+  }, [updatePremove]);
 
   useEffect(() => {
     return () => {
@@ -175,10 +205,19 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       const client = new OnlineMatchClient({
         onStatus: (status) => setConnStatus(status),
         onError: (msg) => pushToast(msg, 'error'),
+        onTelemetry: (telemetry) => {
+          clockOffsetMsRef.current = telemetry.clockOffsetMs;
+          telemetryCalibratedRef.current = true;
+          setLatencyMs(telemetry.rttMs);
+        },
         onState: (payload) => {
           setRoomEvent(payload);
           if (payload.yourRole === 'w' || payload.yourRole === 'b') {
             setOrientation(payload.yourRole);
+          }
+
+          if (!telemetryCalibratedRef.current) {
+            clockOffsetMsRef.current = payload.serverTime - Date.now();
           }
 
           // Play subtle move audio when new moves arrive
@@ -197,6 +236,8 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
             // Rematch reset
             setViewPly(0);
             savedFinishedKeyRef.current = '';
+            timeoutClaimedKeyRef.current = '';
+            updatePremove(null);
             soundEngine.play('success');
           }
           lastMovesLenRef.current = nextCount;
@@ -204,16 +245,35 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           clockAnchorRef.current = {
             whiteMs: payload.room.whiteMs,
             blackMs: payload.room.blackMs,
-            receivedAt: Date.now(),
+            serverAnchorMs: payload.serverTime,
             running: payload.room.clockRunning,
             turn: payload.room.turn,
+            movesCount: nextCount,
           };
           setLiveWhiteMs(payload.room.whiteMs);
           setLiveBlackMs(payload.room.blackMs);
 
-          // Archive completed game locally once and refresh verified PvP Elo if rated
+          // Execute or clear queued premove when opponent move arrives or match ends
+          if (payload.room.status !== 'active') {
+            if (premoveRef.current) {
+              updatePremove(null);
+            }
+          } else if (
+            (payload.yourRole === 'w' || payload.yourRole === 'b') &&
+            payload.room.turn === payload.yourRole &&
+            premoveRef.current
+          ) {
+            const queued = premoveRef.current;
+            updatePremove(null);
+            if (isPremoveExecutable(payload.room.fen, queued)) {
+              client.sendMove(queued.from, queued.to, queued.promotion);
+            }
+          }
+
+          // Archive completed non-aborted game locally once and refresh verified PvP Elo if rated
           if (
             payload.room.status === 'finished' &&
+            payload.room.result !== 'aborted' &&
             (payload.yourRole === 'w' || payload.yourRole === 'b')
           ) {
             const finishKey = `${payload.room.roomCode}:${payload.room.moves.length}:${payload.room.result}:${payload.room.termination}`;
@@ -279,6 +339,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       pushToast,
       recordGameResult,
       refreshCloudSession,
+      updatePremove,
       user.locale,
       user.name,
     ],
@@ -293,26 +354,46 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
     }
   }, [connectToRoom, initialRoomCode]);
 
-  // Smooth local clock ticking synced to server anchor
+  const fastClockTick = Boolean(
+    roomEvent?.room.clockRunning &&
+      (liveWhiteMs < LOW_CLOCK_TICK_THRESHOLD_MS ||
+        liveBlackMs < LOW_CLOCK_TICK_THRESHOLD_MS),
+  );
+
+  // Smooth local clock ticking anchored to serverTime + clockOffsetMs (100ms under 20s, else 250ms)
   useEffect(() => {
+    const tickMs = fastClockTick ? 100 : 250;
     const timer = setInterval(() => {
       const anchor = clockAnchorRef.current;
       if (!anchor.running) return;
-      const elapsed = Date.now() - anchor.receivedAt;
+      const estimatedServerNow = Date.now() + clockOffsetMsRef.current;
+      const elapsed = Math.max(0, estimatedServerNow - anchor.serverAnchorMs);
       if (anchor.turn === 'w') {
         const nextW = Math.max(0, anchor.whiteMs - elapsed);
         setLiveWhiteMs(nextW);
         setLiveBlackMs(anchor.blackMs);
-        if (nextW === 0) clientRef.current?.claimTimeout();
+        if (nextW === 0) {
+          const claimKey = `${anchor.turn}:${anchor.movesCount}`;
+          if (timeoutClaimedKeyRef.current !== claimKey) {
+            timeoutClaimedKeyRef.current = claimKey;
+            clientRef.current?.claimTimeout();
+          }
+        }
       } else {
         const nextB = Math.max(0, anchor.blackMs - elapsed);
         setLiveBlackMs(nextB);
         setLiveWhiteMs(anchor.whiteMs);
-        if (nextB === 0) clientRef.current?.claimTimeout();
+        if (nextB === 0) {
+          const claimKey = `${anchor.turn}:${anchor.movesCount}`;
+          if (timeoutClaimedKeyRef.current !== claimKey) {
+            timeoutClaimedKeyRef.current = claimKey;
+            clientRef.current?.claimTimeout();
+          }
+        }
       }
-    }, 250);
+    }, tickMs);
     return () => clearInterval(timer);
-  }, []);
+  }, [fastClockTick]);
 
   const handleCreateRoom = async () => {
     setBusy(true);
@@ -431,6 +512,15 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
       viewPly === room.moves.length,
   );
 
+  const canQueuePremove = Boolean(
+    user.premoveEnabled !== false &&
+      room &&
+      room.status === 'active' &&
+      (yourRole === 'w' || yourRole === 'b') &&
+      room.turn !== yourRole &&
+      viewPly === room.moves.length,
+  );
+
   const handleOnlineMove = (from: string, to: string, promo?: PromotionPiece) => {
     if (!room) return;
     if (viewPly !== room.moves.length) {
@@ -443,6 +533,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
 
   const renderSeatBar = (color: PieceColor, seat: OnlineSeat | null) => {
     const isTurn = Boolean(room?.status === 'active' && room.turn === color);
+    const isLocalSeat = yourRole === color;
     const ms = color === 'w' ? liveWhiteMs : liveBlackMs;
     const captured = color === 'w' ? material.whiteCaptured : material.blackCaptured;
     const adv = color === 'w' ? material.whiteAdvantage : -material.whiteAdvantage;
@@ -459,6 +550,7 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
         captured={captured}
         advantage={adv}
         clockMs={room && room.baseSeconds > 0 ? ms : null}
+        latencyMs={isLocalSeat && connStatus === 'connected' ? latencyMs : null}
         isTurn={isTurn}
       />
     );
@@ -811,6 +903,10 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
               showCoordinates={user.showCoordinates}
               interactive={canPlayMove}
               allowedColor={yourRole === 'w' || yourRole === 'b' ? yourRole : 'both'}
+              premoveEnabled={canQueuePremove}
+              premoveColor={yourRole === 'w' || yourRole === 'b' ? yourRole : undefined}
+              premove={premove}
+              onPremoveChange={updatePremove}
               lastMove={displayedLastMove}
               locale={user.locale}
               onMove={handleOnlineMove}
@@ -870,17 +966,21 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           {room.status === 'finished' && (
             <div className="eq-card eq-card--subtle eq-stack-sm" style={{ padding: 14 }}>
               <div style={{ fontWeight: 700, fontSize: '1rem' }}>
-                {room.result === 'draw'
+                {room.result === 'aborted'
                   ? es
-                    ? 'Tablas'
-                    : 'Draw'
-                  : room.result === 'white'
+                    ? 'Partida abortada'
+                    : 'Match aborted'
+                  : room.result === 'draw'
                     ? es
-                      ? 'Ganan las blancas'
-                      : 'White wins'
-                    : es
-                      ? 'Ganan las negras'
-                      : 'Black wins'}
+                      ? 'Tablas'
+                      : 'Draw'
+                    : room.result === 'white'
+                      ? es
+                        ? 'Ganan las blancas'
+                        : 'White wins'
+                      : es
+                        ? 'Ganan las negras'
+                        : 'Black wins'}
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                 {localizedTermination}
@@ -984,7 +1084,12 @@ export const OnlineArenaPanel: React.FC<OnlineArenaPanelProps> = ({
           moves={moveRecords}
           activePly={viewPly}
           locale={user.locale}
-          onSelectPly={(ply) => setViewPly(ply)}
+          onSelectPly={(ply) => {
+            setViewPly(ply);
+            if (ply !== room.moves.length && premoveRef.current) {
+              updatePremove(null);
+            }
+          }}
         />
       </div>
 

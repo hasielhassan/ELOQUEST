@@ -5,9 +5,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Swords,
 } from 'lucide-react';
-import type { AnalyzedMoveRecord, Locale } from '../core/storage/types';
-import { t } from '../core/i18n/translations';
+import type {
+  AnalyzedMoveRecord,
+  Locale,
+  MoveQuality,
+} from '../core/storage/types';
+import { t, type TranslationKey } from '../core/i18n/translations';
 
 export interface MoveHistoryPanelProps {
   moves: AnalyzedMoveRecord[];
@@ -16,7 +21,59 @@ export interface MoveHistoryPanelProps {
   onSelectPly: (ply: number) => void;
   onCopyPgn?: () => void;
   onCopyFen?: () => void;
+  onBranchFromPly?: (ply: number) => void;
 }
+
+const QUALITY_META: Record<
+  MoveQuality,
+  { color: string; bg: string; labelKey: TranslationKey }
+> = {
+  book: {
+    color: 'var(--text-gold)',
+    bg: 'var(--bg-gold-subtle)',
+    labelKey: 'moveQualityBook',
+  },
+  brilliant: {
+    color: 'var(--text-accent)',
+    bg: 'var(--bg-forest-subtle)',
+    labelKey: 'moveQualityBrilliant',
+  },
+  great: {
+    color: 'var(--text-gold)',
+    bg: 'var(--bg-gold-subtle)',
+    labelKey: 'moveQualityGreat',
+  },
+  best: {
+    color: 'var(--text-accent)',
+    bg: 'var(--bg-forest-subtle)',
+    labelKey: 'moveQualityBest',
+  },
+  good: {
+    color: 'var(--text-secondary)',
+    bg: 'var(--bg-surface-subtle)',
+    labelKey: 'moveQualityGood',
+  },
+  inaccuracy: {
+    color: 'var(--text-warning)',
+    bg: 'var(--bg-warning-subtle)',
+    labelKey: 'moveQualityInaccuracy',
+  },
+  mistake: {
+    color: 'var(--text-coral)',
+    bg: 'var(--bg-coral-subtle)',
+    labelKey: 'moveQualityMistake',
+  },
+  miss: {
+    color: 'var(--text-coral)',
+    bg: 'var(--bg-coral-subtle)',
+    labelKey: 'moveQualityMiss',
+  },
+  blunder: {
+    color: 'var(--text-danger)',
+    bg: 'var(--bg-danger-subtle)',
+    labelKey: 'moveQualityBlunder',
+  },
+};
 
 export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
   moves,
@@ -25,8 +82,8 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
   onSelectPly,
   onCopyPgn,
   onCopyFen,
+  onBranchFromPly,
 }) => {
-  const es = locale === 'es';
   const activePlyRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -61,7 +118,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
     <div className="eq-card" style={{ padding: 16 }}>
       <div className="eq-row-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
         <span className="eq-display-kicker">
-          {es ? 'Notación SAN' : 'Move Notation (SAN)'}
+          {t(locale, 'moveHistoryNotationTitle')}
         </span>
         <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
           {onCopyFen && (
@@ -101,7 +158,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly <= 0}
           onClick={() => onSelectPly(0)}
-          aria-label={es ? 'Primera jugada' : 'First move'}
+          aria-label={t(locale, 'moveHistoryFirstMove')}
         >
           <ChevronFirst size={16} aria-hidden="true" />
         </button>
@@ -110,7 +167,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly <= 0}
           onClick={() => onSelectPly(Math.max(0, activePly - 1))}
-          aria-label={es ? 'Jugada anterior' : 'Previous move'}
+          aria-label={t(locale, 'moveHistoryPrevMove')}
         >
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
@@ -121,6 +178,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
             color: 'var(--text-muted)',
             minWidth: 56,
             textAlign: 'center',
+            fontVariantNumeric: 'tabular-nums',
           }}
           aria-live="polite"
         >
@@ -131,7 +189,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly >= moves.length}
           onClick={() => onSelectPly(Math.min(moves.length, activePly + 1))}
-          aria-label={es ? 'Siguiente jugada' : 'Next move'}
+          aria-label={t(locale, 'moveHistoryNextMove')}
         >
           <ChevronRight size={16} aria-hidden="true" />
         </button>
@@ -140,7 +198,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           className="eq-icon-circle eq-icon-circle--sm"
           disabled={activePly >= moves.length}
           onClick={() => onSelectPly(moves.length)}
-          aria-label={es ? 'Última jugada' : 'Last move'}
+          aria-label={t(locale, 'moveHistoryLastMove')}
         >
           <ChevronLast size={16} aria-hidden="true" />
         </button>
@@ -164,9 +222,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
               padding: '12px 0',
             }}
           >
-            {es
-              ? 'Juega tu primera jugada para ver el historial SAN.'
-              : 'Play your first move to start recording SAN history.'}
+            {t(locale, 'moveHistoryEmpty')}
           </p>
         ) : (
           pairs.map((pair) => (
@@ -199,20 +255,28 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
                     onClick={() => onSelectPly(m.ply)}
                   >
                     <span>{m.san}</span>
-                    {m.classification && (
-                      <span
-                        style={{
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          color:
-                            activePly === m.ply
-                              ? 'var(--text-on-hero)'
-                              : m.classification.color,
-                        }}
-                      >
-                        {m.classification.symbol}
-                      </span>
-                    )}
+                    {m.classification && (() => {
+                      const qMeta = QUALITY_META[m.classification.quality];
+                      const qLabel = t(locale, qMeta.labelKey);
+                      const isActive = activePly === m.ply;
+                      return (
+                        <span
+                          title={qLabel}
+                          aria-label={qLabel}
+                          style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '1px 5px',
+                            borderRadius: 6,
+                            background: isActive ? 'rgba(255, 255, 255, 0.16)' : qMeta.bg,
+                            color: isActive ? 'var(--text-on-hero)' : qMeta.color,
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          {m.classification.symbol}
+                        </span>
+                      );
+                    })()}
                   </button>
                 ) : (
                   <span key={`${pair.moveNumber}-empty-${idx}`} />
@@ -222,6 +286,26 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
           ))
         )}
       </div>
+
+      {onBranchFromPly && (
+        <div
+          style={{
+            marginTop: 12,
+            paddingTop: 10,
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          <button
+            type="button"
+            className="eq-btn eq-btn--outline eq-btn--sm eq-btn--full"
+            onClick={() => onBranchFromPly(activePly)}
+          >
+            <Swords size={14} aria-hidden="true" />
+            {t(locale, 'branchPracticeFromHere')}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
+

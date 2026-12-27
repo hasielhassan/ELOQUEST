@@ -18,8 +18,31 @@ import type {
   PlayerSkills,
 } from '../storage/types';
 
-export const GLICKO2_SCALE = 173.7178;
-export const GLICKO2_TAU = 0.5;
+import {
+  DEFAULT_GLICKO2_VOLATILITY,
+  GLICKO2_SCALE,
+  GLICKO2_TAU,
+  glickoE,
+  glickoG,
+  updateGlicko2,
+  updateSingleMatchGlicko2,
+  type Glicko2MatchOutcome,
+  type Glicko2Opponent,
+  type Glicko2Rating,
+  type Glicko2State,
+} from './Glicko2';
+
+export {
+  DEFAULT_GLICKO2_VOLATILITY,
+  GLICKO2_SCALE,
+  GLICKO2_TAU,
+  updateGlicko2,
+  updateSingleMatchGlicko2,
+  type Glicko2MatchOutcome,
+  type Glicko2Opponent,
+  type Glicko2Rating,
+  type Glicko2State,
+};
 
 export const MIN_PLACEMENT_PUZZLES = 12;
 export const MAX_PLACEMENT_PUZZLES = 15;
@@ -79,19 +102,6 @@ export const EXPERIENCE_OPTIONS: ExperienceOption[] = [
   },
 ];
 
-export interface Glicko2State {
-  rating: number;
-  rd: number;
-  volatility: number;
-}
-
-export interface Glicko2MatchOutcome {
-  opponentRating: number;
-  opponentRd: number;
-  /** Continuous outcome in [0, 1]. */
-  score: number;
-}
-
 export interface PlacementResponse {
   puzzleId: string;
   puzzleRating: number;
@@ -139,112 +149,7 @@ export function createInitialGlicko2State(
   return {
     rating: opt.puzzlePrior,
     rd: 310,
-    volatility: 0.06,
-  };
-}
-
-function glickoG(phi: number): number {
-  return 1 / Math.sqrt(1 + (3 * phi * phi) / (Math.PI * Math.PI));
-}
-
-function glickoE(mu: number, muJ: number, phiJ: number): number {
-  return 1 / (1 + Math.exp(-glickoG(phiJ) * (mu - muJ)));
-}
-
-/**
- * Standard Mark Glickman Glicko-2 rating period update.
- * Supports fractional scores in [0, 1] for partial credit and telemetry weighting.
- */
-export function updateGlicko2(
-  state: Glicko2State,
-  outcomes: Glicko2MatchOutcome[],
-): Glicko2State {
-  const mu = (state.rating - 1500) / GLICKO2_SCALE;
-  const phi = state.rd / GLICKO2_SCALE;
-  const sigma = state.volatility;
-
-  if (outcomes.length === 0) {
-    const phiStar = Math.sqrt(phi * phi + sigma * sigma);
-    return {
-      rating: state.rating,
-      rd: Math.min(350, phiStar * GLICKO2_SCALE),
-      volatility: sigma,
-    };
-  }
-
-  let vInv = 0;
-  let deltaSum = 0;
-
-  for (const o of outcomes) {
-    const muJ = (o.opponentRating - 1500) / GLICKO2_SCALE;
-    const phiJ = Math.max(10, o.opponentRd) / GLICKO2_SCALE;
-    const gJ = glickoG(phiJ);
-    const eJ = glickoE(mu, muJ, phiJ);
-    vInv += gJ * gJ * eJ * (1 - eJ);
-    deltaSum += gJ * (o.score - eJ);
-  }
-
-  const v = 1 / Math.max(1e-9, vInv);
-  const delta = v * deltaSum;
-
-  // Step 5: Volatility update via Illinois root-finding algorithm
-  const a = Math.log(sigma * sigma);
-  const tauSq = GLICKO2_TAU * GLICKO2_TAU;
-  const phiSq = phi * phi;
-  const deltaSq = delta * delta;
-
-  const f = (x: number): number => {
-    const ex = Math.exp(x);
-    const num1 = ex * (deltaSq - phiSq - v - ex);
-    const den1 = 2 * Math.pow(phiSq + v + ex, 2);
-    return num1 / den1 - (x - a) / tauSq;
-  };
-
-  let A = a;
-  let B: number;
-  if (deltaSq > phiSq + v) {
-    B = Math.log(deltaSq - phiSq - v);
-  } else {
-    let k = 1;
-    while (f(a - k * GLICKO2_TAU) < 0 && k < 50) {
-      k += 1;
-    }
-    B = a - k * GLICKO2_TAU;
-  }
-
-  let fA = f(A);
-  let fB = f(B);
-  const EPS = 1e-6;
-  let iter = 0;
-  while (Math.abs(B - A) > EPS && iter < 60) {
-    iter += 1;
-    const C = A + ((A - B) * fA) / (fB - fA);
-    const fC = f(C);
-    if (fC * fB <= 0) {
-      A = B;
-      fA = fB;
-    } else {
-      fA /= 2;
-    }
-    B = C;
-    fB = fC;
-  }
-
-  const sigmaPrime = Math.min(0.15, Math.max(0.03, Math.exp(A / 2)));
-  const phiStar = Math.sqrt(phiSq + sigmaPrime * sigmaPrime);
-  const phiPrime = 1 / Math.sqrt(1 / (phiStar * phiStar) + 1 / v);
-  const muPrime = mu + phiPrime * phiPrime * deltaSum;
-
-  const nextRating = Math.max(
-    450,
-    Math.min(2350, muPrime * GLICKO2_SCALE + 1500),
-  );
-  const nextRd = Math.max(45, Math.min(350, phiPrime * GLICKO2_SCALE));
-
-  return {
-    rating: nextRating,
-    rd: nextRd,
-    volatility: sigmaPrime,
+    volatility: DEFAULT_GLICKO2_VOLATILITY,
   };
 }
 
