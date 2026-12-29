@@ -161,7 +161,7 @@ const TIME_CONTROLS: TimeControlOption[] = [
 ];
 
 const DEFAULT_HISTORICAL_BOT: BotProfile =
-  getBotById('alan-turing') ?? HISTORICAL_BOTS[0];
+  getBotById('marie-antoinette') ?? HISTORICAL_BOTS[0];
 
 const VOICE_MODES: ReadonlyArray<{ value: VoiceVerbosity; labelKey: TranslationKey }> = [
   { value: 'off', labelKey: 'voiceOff' },
@@ -206,6 +206,16 @@ interface BranchPracticeContext {
   startFen: string;
   sourceLabel: string;
   unratedPractice: boolean;
+}
+
+interface FinishedMatchSummary {
+  result: 'win' | 'loss' | 'draw';
+  termination: string;
+  accuracy: number;
+  eloDelta: number;
+  xpEarned: number;
+  pgn: string;
+  unrated?: boolean;
 }
 
 interface StartMatchOptions {
@@ -390,15 +400,9 @@ export const ArenaSurface: React.FC = () => {
   const [arrows, setArrows] = useState<BoardArrow[]>([]);
   const [badge, setBadge] = useState<SquareBadge | null>(null);
   const [aiThinking, setAiThinking] = useState<boolean>(false);
-  const [gameOverModal, setGameOverModal] = useState<{
-    result: 'win' | 'loss' | 'draw';
-    termination: string;
-    accuracy: number;
-    eloDelta: number;
-    xpEarned: number;
-    pgn: string;
-    unrated?: boolean;
-  } | null>(null);
+  const [finishedMatch, setFinishedMatch] = useState<FinishedMatchSummary | null>(null);
+  const [gameOverModalOpen, setGameOverModalOpen] = useState<boolean>(false);
+  const isMatchOver = Boolean(finishedMatch);
 
   // Clocks & synchronized refs (prevents stale closures across async engine replies)
   const [whiteSec, setWhiteSec] = useState<number>(600);
@@ -829,6 +833,8 @@ export const ArenaSurface: React.FC = () => {
         void runLabAnalysis(labFen);
       }
     } else if (arenaIntent.tab === 'online') {
+      setFinishedMatch(null);
+      setGameOverModalOpen(false);
       setInMatch(false);
       setActiveTab('online');
       if (arenaIntent.roomCode) {
@@ -836,6 +842,8 @@ export const ArenaSurface: React.FC = () => {
       }
     } else if (arenaIntent.tab === 'friend') {
       setPlayMode('friend');
+      setFinishedMatch(null);
+      setGameOverModalOpen(false);
       setInMatch(false);
       setActiveTab('play');
     } else if (arenaIntent.startFen) {
@@ -856,6 +864,8 @@ export const ArenaSurface: React.FC = () => {
       });
     } else {
       setPlayMode('ai');
+      setFinishedMatch(null);
+      setGameOverModalOpen(false);
       setInMatch(false);
       setActiveTab('play');
     }
@@ -873,7 +883,7 @@ export const ArenaSurface: React.FC = () => {
 
   // ==================== CLOCK TIMER FOR ACTIVE MATCH ====================
   useEffect(() => {
-    if (!inMatch || timeControl.baseSeconds === 0 || gameOverModal) return;
+    if (!inMatch || timeControl.baseSeconds === 0 || isMatchOver) return;
     const interval = setInterval(() => {
       const turn = rulesRef.current.turn();
       if (turn === 'w') {
@@ -898,7 +908,7 @@ export const ArenaSurface: React.FC = () => {
     }, 1000);
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inMatch, timeControl.baseSeconds, gameOverModal, fen]);
+  }, [inMatch, timeControl.baseSeconds, isMatchOver, fen]);
 
   // ==================== PUZZLE RUSH TIMER ====================
   useEffect(() => {
@@ -1077,7 +1087,7 @@ export const ArenaSurface: React.FC = () => {
     );
     soundEngine.play(result === 'win' ? 'victory' : 'check');
 
-    setGameOverModal({
+    setFinishedMatch({
       result,
       termination,
       accuracy,
@@ -1086,6 +1096,7 @@ export const ArenaSurface: React.FC = () => {
       pgn,
       unrated: isUnrated,
     });
+    setGameOverModalOpen(true);
   };
 
   const finishMatchByTimeout = (flaggedColor: PieceColor) => {
@@ -1307,7 +1318,8 @@ export const ArenaSurface: React.FC = () => {
     setViewPly(0);
     setArrows([]);
     setBadge(null);
-    setGameOverModal(null);
+    setFinishedMatch(null);
+    setGameOverModalOpen(false);
     setEvalScore({ type: 'cp', value: 15 });
     prevEvalRef.current = {
       score: { type: 'cp', value: 15 },
@@ -1370,12 +1382,36 @@ export const ArenaSurface: React.FC = () => {
     }
   };
 
+  const exitToMatchSetup = () => {
+    matchActiveRef.current = false;
+    updatePremove(null);
+    setBranchContext(null);
+    setFinishedMatch(null);
+    setGameOverModalOpen(false);
+    setInMatch(false);
+  };
+
+  const handleRematch = () => {
+    setGameOverModalOpen(false);
+    if (branchContext) {
+      startMatch({
+        startFen: branchContext.startFen,
+        sourceLabel: branchContext.sourceLabel,
+        unratedPractice: branchContext.unratedPractice,
+        playerColor,
+        playModeOverride: 'ai',
+      });
+    } else {
+      startMatch();
+    }
+  };
+
   const handleMatchMove = async (
     from: string,
     to: string,
     promotion?: PromotionPiece,
   ) => {
-    if (aiThinking || gameOverModal) return;
+    if (aiThinking || isMatchOver) return;
     webSpeechEngine.unlock();
     // If inspecting earlier ply, snap to live board
     if (viewPly !== moves.length) {
@@ -1592,7 +1628,7 @@ export const ArenaSurface: React.FC = () => {
       aiThinking ||
       !inMatch ||
       playMode !== 'ai' ||
-      Boolean(gameOverModal) ||
+      isMatchOver ||
       viewPly !== moves.length ||
       !premoveRef.current
     ) {
@@ -1608,10 +1644,10 @@ export const ArenaSurface: React.FC = () => {
       void handleMatchMove(queued.from, queued.to, queued.promotion);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiThinking, inMatch, playMode, gameOverModal, fen, viewPly, moves.length, user.premoveEnabled]);
+  }, [aiThinking, inMatch, playMode, isMatchOver, fen, viewPly, moves.length, user.premoveEnabled]);
 
   const handleCoachHint = async () => {
-    if (aiThinking || gameOverModal) return;
+    if (aiThinking || isMatchOver) return;
     setCoachMsg({
       title: t(user.locale, 'arenaHint'),
       body: es ? 'Calculando la mejor continuación con Stockfish 19…' : 'Calculating best continuation with Stockfish 19…',
@@ -1666,7 +1702,7 @@ export const ArenaSurface: React.FC = () => {
   };
 
   const handleUndo = () => {
-    if (aiThinking || moves.length === 0 || gameOverModal) return;
+    if (aiThinking || moves.length === 0 || isMatchOver) return;
     const token = ++matchEvalTokenRef.current;
     updatePremove(null);
 
@@ -2634,12 +2670,7 @@ export const ArenaSurface: React.FC = () => {
                   <button
                     type="button"
                     className="eq-btn eq-btn--ghost eq-btn--sm"
-                    onClick={() => {
-                      matchActiveRef.current = false;
-                      updatePremove(null);
-                      setBranchContext(null);
-                      setInMatch(false);
-                    }}
+                    onClick={exitToMatchSetup}
                   >
                     {t(user.locale, 'branchExitPractice')}
                   </button>
@@ -2718,6 +2749,90 @@ export const ArenaSurface: React.FC = () => {
               {/* Board + Player Bars + Golden Clock Pills */}
               <div className="eq-col-7">
                 <div style={{ maxWidth: 560, margin: '0 auto' }} className="eq-stack-sm">
+                  {/* Persistent Post-Game Action Bar (remains visible after closing Game Over dialog) */}
+                  {finishedMatch && (
+                    <section
+                      className="eq-postgame-bar"
+                      aria-label={t(user.locale, 'postGameSummaryAria')}
+                    >
+                      <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <span
+                            className={`eq-badge ${
+                              finishedMatch.result === 'win'
+                                ? 'eq-badge--forest'
+                                : finishedMatch.result === 'draw'
+                                  ? 'eq-badge--gold'
+                                  : 'eq-badge--danger'
+                            }`}
+                          >
+                            {finishedMatch.result === 'win'
+                              ? t(user.locale, 'matchResultVictory')
+                              : finishedMatch.result === 'draw'
+                                ? t(user.locale, 'matchResultDraw')
+                                : t(user.locale, 'matchResultDefeat')}
+                          </span>
+                          <strong style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+                            {finishedMatch.termination}
+                          </strong>
+                        </div>
+                        <div
+                          className="eq-row eq-mono"
+                          style={{ gap: 10, fontSize: '0.78rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
+                        >
+                          <span
+                            style={{
+                              color: finishedMatch.unrated
+                                ? 'var(--text-muted)'
+                                : finishedMatch.eloDelta >= 0
+                                  ? 'var(--text-accent)'
+                                  : 'var(--text-danger)',
+                            }}
+                          >
+                            {finishedMatch.unrated
+                              ? '0 Elo'
+                              : `${finishedMatch.eloDelta >= 0 ? '+' : ''}${finishedMatch.eloDelta} Elo`}
+                          </span>
+                          <span style={{ color: 'var(--text-gold)' }}>+{finishedMatch.xpEarned} XP</span>
+                        </div>
+                      </div>
+
+                      <div className="eq-postgame-actions">
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--primary eq-btn--sm"
+                          onClick={handleRematch}
+                        >
+                          <RotateCcw size={14} aria-hidden="true" />
+                          {branchContext
+                            ? t(user.locale, 'branchRetryFromPoint')
+                            : t(user.locale, 'rematchLabel')}
+                        </button>
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--outline eq-btn--sm"
+                          onClick={() => {
+                            const pgn = finishedMatch.pgn;
+                            const savedMoves = moves;
+                            setGameOverModalOpen(false);
+                            loadPgnIntoLab(pgn, savedMoves);
+                          }}
+                        >
+                          <Microscope size={14} aria-hidden="true" />
+                          {t(user.locale, 'reviewGame')}
+                        </button>
+                        <button
+                          type="button"
+                          className="eq-btn eq-btn--outline eq-btn--sm"
+                          onClick={exitToMatchSetup}
+                        >
+                          <Sliders size={14} aria-hidden="true" />
+                          {t(user.locale, 'changeOpponentLabel')}
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
                   {/* Active Chess960 Position Badge */}
                   {activeMatchVariant === 'chess960' && activeChess960Id !== null && (
                     <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -2833,7 +2948,7 @@ export const ArenaSurface: React.FC = () => {
                           : blackSec
                         : null
                     }
-                    isTurn={liveTurn === topColor && !gameOverModal}
+                    isTurn={liveTurn === topColor && !isMatchOver}
                   />
 
                   {/* Eval + Board Row */}
@@ -2851,11 +2966,11 @@ export const ArenaSurface: React.FC = () => {
                         fen={displayedFen}
                         orientation={orientation}
                         allowedColor={playMode === 'ai' ? playerColor : 'both'}
-                        interactive={!aiThinking && !gameOverModal && viewPly === moves.length}
+                        interactive={!aiThinking && !isMatchOver && viewPly === moves.length}
                         premoveEnabled={
                           playMode === 'ai' &&
                           user.premoveEnabled !== false &&
-                          !gameOverModal &&
+                          !isMatchOver &&
                           viewPly === moves.length
                         }
                         premoveColor={playMode === 'ai' ? playerColor : undefined}
@@ -2918,7 +3033,7 @@ export const ArenaSurface: React.FC = () => {
                           : blackSec
                         : null
                     }
-                    isTurn={liveTurn === bottomColor && !gameOverModal}
+                    isTurn={liveTurn === bottomColor && !isMatchOver}
                   />
                 </div>
               </div>
@@ -3088,7 +3203,7 @@ export const ArenaSurface: React.FC = () => {
                       type="button"
                       id="arena-hint-btn"
                       className="eq-btn eq-btn--outline eq-btn--sm"
-                      disabled={aiThinking || Boolean(gameOverModal)}
+                      disabled={aiThinking || isMatchOver}
                       onClick={() => void handleCoachHint()}
                     >
                       <Lightbulb size={15} aria-hidden="true" /> {t(user.locale, 'bestMove')}
@@ -3097,7 +3212,7 @@ export const ArenaSurface: React.FC = () => {
                       type="button"
                       id="arena-undo-btn"
                       className="eq-btn eq-btn--outline eq-btn--sm"
-                      disabled={aiThinking || moves.length === 0 || Boolean(gameOverModal)}
+                      disabled={aiThinking || moves.length === 0 || isMatchOver}
                       onClick={handleUndo}
                     >
                       <Undo2 size={15} aria-hidden="true" /> {t(user.locale, 'undo')}
@@ -3112,7 +3227,7 @@ export const ArenaSurface: React.FC = () => {
                     <button
                       type="button"
                       className="eq-btn eq-btn--danger eq-btn--sm"
-                      disabled={Boolean(gameOverModal)}
+                      disabled={isMatchOver}
                       onClick={() => setConfirmMatchAction('resign')}
                     >
                       <Flag size={15} aria-hidden="true" /> {t(user.locale, 'resign')}
@@ -3123,18 +3238,19 @@ export const ArenaSurface: React.FC = () => {
                     type="button"
                     className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
                     onClick={() => {
-                      if (!gameOverModal && moves.length > 0) {
+                      if (!isMatchOver && moves.length > 0) {
                         setConfirmMatchAction('new_game');
                       } else {
-                        matchActiveRef.current = false;
-                        updatePremove(null);
-                        setBranchContext(null);
-                        setInMatch(false);
+                        exitToMatchSetup();
                       }
                     }}
                   >
                     <Sliders size={14} aria-hidden="true" />{' '}
-                    {es ? 'Ajustes de partida / Nueva partida' : 'Match setup / New game'}
+                    {isMatchOver
+                      ? t(user.locale, 'newMatchSetup')
+                      : moves.length === 0
+                        ? t(user.locale, 'backToMatchSetup')
+                        : t(user.locale, 'matchSetupNewGame')}
                   </button>
                 </div>
 
@@ -4094,20 +4210,19 @@ export const ArenaSurface: React.FC = () => {
                 const action = confirmMatchAction;
                 setConfirmMatchAction(null);
                 if (action === 'resign') {
+                  const resigningColor: PieceColor =
+                    playMode === 'ai' ? playerColor : rulesRef.current.turn();
                   finalizeGame(
                     {
                       over: true,
                       type: 'checkmate',
-                      winner: rulesRef.current.turn() === 'w' ? 'b' : 'w',
+                      winner: resigningColor === 'w' ? 'b' : 'w',
                     },
                     moves,
                     es ? 'Abandono' : 'Resignation',
                   );
                 } else if (action === 'new_game') {
-                  matchActiveRef.current = false;
-                  updatePremove(null);
-                  setBranchContext(null);
-                  setInMatch(false);
+                  exitToMatchSetup();
                 }
               }}
             >
@@ -4125,30 +4240,24 @@ export const ArenaSurface: React.FC = () => {
 
       {/* Game Over Modal */}
       <Modal
-        open={Boolean(gameOverModal)}
-        onClose={() => setGameOverModal(null)}
+        open={gameOverModalOpen && Boolean(finishedMatch)}
+        onClose={() => setGameOverModalOpen(false)}
         closeLabel={t(user.locale, 'modalClose')}
         title={
-          gameOverModal?.result === 'win'
-            ? es
-              ? 'Victoria'
-              : 'Victory'
-            : gameOverModal?.result === 'draw'
-              ? es
-                ? 'Tablas'
-                : 'Draw'
-              : es
-                ? 'Fin de la partida'
-                : 'Game over'
+          finishedMatch?.result === 'win'
+            ? t(user.locale, 'matchResultVictory')
+            : finishedMatch?.result === 'draw'
+              ? t(user.locale, 'matchResultDraw')
+              : t(user.locale, 'matchResultDefeat')
         }
       >
-        {gameOverModal && (
+        {finishedMatch && (
           <div className="eq-stack" style={{ textAlign: 'center' }}>
             <div className="eq-row" style={{ justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span className="eq-badge eq-badge--forest">
-                {gameOverModal.termination}
+                {finishedMatch.termination}
               </span>
-              {gameOverModal.unrated && (
+              {finishedMatch.unrated && (
                 <span className="eq-badge eq-badge--coral">
                   {t(user.locale, 'branchBannerTitle')}
                 </span>
@@ -4158,7 +4267,7 @@ export const ArenaSurface: React.FC = () => {
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
                 <div className="eq-display-kicker">{t(user.locale, 'accuracy')}</div>
                 <div className="eq-mono" style={{ fontSize: '1.35rem', fontWeight: 700 }}>
-                  {gameOverModal.accuracy}%
+                  {finishedMatch.accuracy}%
                 </div>
               </div>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
@@ -4168,18 +4277,18 @@ export const ArenaSurface: React.FC = () => {
                   style={{
                     fontSize: '1.35rem',
                     fontWeight: 700,
-                    color: gameOverModal.unrated
+                    color: finishedMatch.unrated
                       ? 'var(--text-muted)'
-                      : gameOverModal.eloDelta >= 0
+                      : finishedMatch.eloDelta >= 0
                         ? 'var(--text-accent)'
                         : 'var(--text-danger)',
                   }}
                 >
-                  {gameOverModal.unrated
+                  {finishedMatch.unrated
                     ? '0'
-                    : gameOverModal.eloDelta >= 0
-                      ? `+${gameOverModal.eloDelta}`
-                      : gameOverModal.eloDelta}
+                    : finishedMatch.eloDelta >= 0
+                      ? `+${finishedMatch.eloDelta}`
+                      : finishedMatch.eloDelta}
                 </div>
               </div>
               <div className="eq-card eq-card--subtle" style={{ padding: 12 }}>
@@ -4188,7 +4297,7 @@ export const ArenaSurface: React.FC = () => {
                   className="eq-mono"
                   style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-gold)' }}
                 >
-                  +{gameOverModal.xpEarned}
+                  +{finishedMatch.xpEarned}
                 </div>
               </div>
             </div>
@@ -4198,9 +4307,9 @@ export const ArenaSurface: React.FC = () => {
                 type="button"
                 className="eq-btn eq-btn--primary eq-btn--full"
                 onClick={() => {
-                  const pgn = gameOverModal.pgn;
+                  const pgn = finishedMatch.pgn;
                   const savedMoves = moves;
-                  setGameOverModal(null);
+                  setGameOverModalOpen(false);
                   loadPgnIntoLab(pgn, savedMoves);
                 }}
               >
@@ -4210,37 +4319,17 @@ export const ArenaSurface: React.FC = () => {
               <button
                 type="button"
                 className="eq-btn eq-btn--outline eq-btn--full"
-                onClick={() => {
-                  setGameOverModal(null);
-                  if (branchContext) {
-                    startMatch({
-                      startFen: branchContext.startFen,
-                      sourceLabel: branchContext.sourceLabel,
-                      unratedPractice: branchContext.unratedPractice,
-                      playerColor,
-                      playModeOverride: 'ai',
-                    });
-                  } else {
-                    startMatch();
-                  }
-                }}
+                onClick={handleRematch}
               >
+                <RotateCcw size={15} aria-hidden="true" />
                 {branchContext
                   ? t(user.locale, 'branchRetryFromPoint')
-                  : es
-                    ? 'Jugar revancha'
-                    : 'Rematch'}
+                  : t(user.locale, 'rematchLabel')}
               </button>
               <button
                 type="button"
                 className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
-                onClick={() => {
-                  setGameOverModal(null);
-                  matchActiveRef.current = false;
-                  updatePremove(null);
-                  setBranchContext(null);
-                  setInMatch(false);
-                }}
+                onClick={exitToMatchSetup}
               >
                 <Sliders size={14} aria-hidden="true" />
                 {t(user.locale, 'newMatchSetup')}

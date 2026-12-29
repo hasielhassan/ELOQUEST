@@ -46,11 +46,25 @@ import {
   type PlacementSummary,
 } from '../core/training/PlacementEngine';
 import { getPlayerTier } from '../core/training/RatingEngine';
+import { HISTORICAL_BOTS } from '../data/bots/historicalBots';
 import { DIAGNOSTIC_TESTS } from '../data/diagnostic';
 import { METHODOLOGIES } from '../data/methodologies';
 import { useApp } from '../state/AppContext';
 
 type OnboardingStage = 'welcome' | 'test' | 'summary';
+
+function pickClosestBotId(targetElo: number): string {
+  let closest = HISTORICAL_BOTS[0];
+  let bestDiff = Math.abs(closest.estimatedElo - targetElo);
+  for (const bot of HISTORICAL_BOTS) {
+    const diff = Math.abs(bot.estimatedElo - targetElo);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closest = bot;
+    }
+  }
+  return closest.id;
+}
 
 interface RevealState {
   outcome: 'clean' | 'partial' | 'miss';
@@ -213,6 +227,8 @@ export const OnboardingSurface: React.FC = () => {
       preferredMethodology: vibe,
       methodologyScores: scores,
       skills: finalSummary.skills,
+      selectedBotId:
+        prev.gamesPlayed === 0 ? pickClosestBotId(finalSummary.gameElo) : prev.selectedBotId,
     }));
 
     setSummary(finalSummary);

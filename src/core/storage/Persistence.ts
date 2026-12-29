@@ -17,7 +17,7 @@ import type {
 export const STORAGE_KEY = 'eloquest_pro_state_v2';
 export const MAX_BACKUP_BYTES = 1024 * 1024; // 1 MB
 const CURRENT_VERSION = 2;
-const DEFAULT_BOT_ID = 'alan-turing';
+const DEFAULT_BOT_ID = 'marie-antoinette';
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

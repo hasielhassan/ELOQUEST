@@ -713,6 +713,16 @@ export const TRANSLATIONS = {
     profileAdvancedAiTitle: 'AI coach and local neural packs',
     profileBackupDataTitle: 'Backup and reset data',
     notificationsRegionLabel: 'Notifications',
+    matchResultVictory: 'Victory',
+    matchResultDefeat: 'Defeat',
+    matchResultDraw: 'Draw',
+    rematchLabel: 'Rematch',
+    changeOpponentLabel: 'Change opponent',
+    backToMatchSetup: 'Back to match setup',
+    matchSetupNewGame: 'Match setup / New game',
+    botsSelectedBadge: 'Selected',
+    botsSelectedHiddenHint: 'Outside current filter',
+    postGameSummaryAria: 'Match finished summary and actions',
   },
   es: {
     // ==================== EXISTING CORE KEYS (BACKWARDS-COMPATIBLE) ====================
@@ -1427,6 +1437,16 @@ export const TRANSLATIONS = {
     profileAdvancedAiTitle: 'Entrenador IA y modelos locales',
     profileBackupDataTitle: 'Respaldo y reinicio de datos',
     notificationsRegionLabel: 'Notificaciones',
+    matchResultVictory: 'Victoria',
+    matchResultDefeat: 'Derrota',
+    matchResultDraw: 'Tablas',
+    rematchLabel: 'Revancha',
+    changeOpponentLabel: 'Cambiar rival',
+    backToMatchSetup: 'Volver a ajustes',
+    matchSetupNewGame: 'Ajustes de partida / Nueva partida',
+    botsSelectedBadge: 'Seleccionado',
+    botsSelectedHiddenHint: 'Fuera del filtro actual',
+    postGameSummaryAria: 'Resumen y acciones de partida finalizada',
   },
 } as const;
 

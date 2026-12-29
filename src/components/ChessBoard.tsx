@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChessRules,
   coordsToSquare,
@@ -58,12 +59,14 @@ interface DragState {
   startY: number;
   x: number;
   y: number;
+  offsetX: number;
+  offsetY: number;
+  squareSize: number;
   moved: boolean;
   hoverSquare: string | null;
 }
 
 const DRAG_THRESHOLD_PX = 6;
-const TOUCH_DRAG_OFFSET_Y = 44;
 const SYNTHETIC_CLICK_GUARD_MS = 350;
 
 const PIECE_NAMES: Record<Locale, Record<string, string>> = {
@@ -451,6 +454,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     );
     if (!piece || (!canDragTurn && !canDragPremove)) return;
 
+    const sqRect = e.currentTarget.getBoundingClientRect();
+    const squareSize = Math.max(32, Math.round(sqRect.width));
+    const offsetX = e.clientX - (sqRect.left + sqRect.width / 2);
+    const offsetY = e.clientY - (sqRect.top + sqRect.height / 2);
+
     setDrag({
       pointerId: e.pointerId,
       pointerType: e.pointerType,
@@ -460,6 +468,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       startY: e.clientY,
       x: e.clientX,
       y: e.clientY,
+      offsetX,
+      offsetY,
+      squareSize,
       moved: false,
       hoverSquare: sq,
     });
@@ -480,10 +491,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       setSelectedSquare(drag.from);
     }
 
-    const effectiveY =
-      drag.pointerType === 'touch' ? e.clientY - TOUCH_DRAG_OFFSET_Y : e.clientY;
+    const pieceCenterX = e.clientX - drag.offsetX;
+    const pieceCenterY = e.clientY - drag.offsetY;
     const hoverSquare = hasMoved
-      ? squareFromClientPoint(e.clientX, effectiveY)
+      ? squareFromClientPoint(pieceCenterX, pieceCenterY)
       : drag.from;
 
     setDrag((prev) =>
@@ -502,9 +513,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!drag || !e.isPrimary || e.pointerId !== drag.pointerId) return;
 
-    const effectiveY =
-      drag.pointerType === 'touch' ? e.clientY - TOUCH_DRAG_OFFSET_Y : e.clientY;
-    const targetSq = squareFromClientPoint(e.clientX, effectiveY);
+    const pieceCenterX = e.clientX - drag.offsetX;
+    const pieceCenterY = e.clientY - drag.offsetY;
+    const targetSq = squareFromClientPoint(pieceCenterX, pieceCenterY);
     const wasDragged = drag.moved;
     const fromSq = drag.from;
     setDrag(null);
@@ -609,11 +620,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return { x: visCol * 100 + 50, y: visRow * 100 + 50 };
   };
 
-  const ghostTop = drag
-    ? drag.pointerType === 'touch'
-      ? drag.y - TOUCH_DRAG_OFFSET_Y
-      : drag.y
-    : 0;
+  const ghostLeft = drag ? drag.x - drag.offsetX : 0;
+  const ghostTop = drag ? drag.y - drag.offsetY : 0;
+  const isBoardBlindfold = Boolean(
+    drag && boardRef.current?.closest('.eq-board--blindfold'),
+  );
 
   return (
     <div
@@ -830,15 +841,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         </svg>
       )}
 
-      {/* Dragging Ghost Piece */}
-      {drag && drag.moved && PIECE_SVGS[drag.piece] && (
-        <div
-          className={`eq-drag-ghost ${drag.pointerType === 'touch' ? 'eq-drag-ghost--touch' : ''}`}
-          style={{ left: drag.x, top: ghostTop }}
-          aria-hidden="true"
-          dangerouslySetInnerHTML={{ __html: PIECE_SVGS[drag.piece] }}
-        />
-      )}
+      {/* Dragging Ghost Piece (portaled to body so ancestor transforms never offset position:fixed) */}
+      {drag && drag.moved && PIECE_SVGS[drag.piece] && (() => {
+        const ghostNode = (
+          <div
+            className={`eq-drag-ghost ${drag.pointerType === 'touch' ? 'eq-drag-ghost--touch' : ''} ${isBoardBlindfold ? 'eq-drag-ghost--blindfold' : ''}`}
+            style={{
+              left: ghostLeft,
+              top: ghostTop,
+              width: drag.squareSize,
+              height: drag.squareSize,
+            }}
+            aria-hidden="true"
+            dangerouslySetInnerHTML={{ __html: PIECE_SVGS[drag.piece] }}
+          />
+        );
+        return typeof document !== 'undefined'
+          ? createPortal(ghostNode, document.body)
+          : ghostNode;
+      })()}
 
       {/* Accessible Pawn Promotion Picker Overlay */}
       {pendingPromo && (
