@@ -84,20 +84,55 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
   onCopyFen,
   onBranchFromPly,
 }) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
   const activePlyRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    const btn = activePlyRef.current;
-    if (!btn || typeof btn.scrollIntoView !== 'function') return;
+    const container = listRef.current;
+    if (!container) return;
+
     const prefersReduced =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    btn.scrollIntoView({
-      block: 'nearest',
-      inline: 'nearest',
-      behavior: prefersReduced ? 'auto' : 'smooth',
-    });
+    const behavior: ScrollBehavior = prefersReduced ? 'auto' : 'smooth';
+
+    // Scroll only the move-history list container, never the page viewport.
+    if (activePly === 0) {
+      if (container.scrollTop > 0) {
+        if (typeof container.scrollTo === 'function') {
+          container.scrollTo({ top: 0, behavior });
+        } else {
+          container.scrollTop = 0;
+        }
+      }
+      return;
+    }
+
+    const btn = activePlyRef.current;
+    if (!btn) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const offsetTop = btnRect.top - containerRect.top + container.scrollTop;
+    const offsetBottom = offsetTop + btnRect.height;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+
+    let targetScrollTop: number | null = null;
+    if (offsetTop < viewTop) {
+      targetScrollTop = offsetTop;
+    } else if (offsetBottom > viewBottom) {
+      targetScrollTop = offsetBottom - container.clientHeight;
+    }
+
+    if (targetScrollTop === null) return;
+
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: targetScrollTop, behavior });
+    } else {
+      container.scrollTop = targetScrollTop;
+    }
   }, [activePly, moves.length]);
 
   const pairs: Array<{
@@ -205,6 +240,7 @@ export const MoveHistoryPanel: React.FC<MoveHistoryPanelProps> = ({
       </div>
 
       <div
+        ref={listRef}
         style={{
           maxHeight: 196,
           overflowY: 'auto',
