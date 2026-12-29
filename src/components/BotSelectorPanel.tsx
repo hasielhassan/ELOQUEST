@@ -1,5 +1,5 @@
 import React, { useId, useMemo, useState } from 'react';
-import { EyeOff, Search, Sparkles, Volume2, X } from 'lucide-react';
+import { Check, EyeOff, Search, Sparkles, Volume2, X } from 'lucide-react';
 import { soundEngine } from '../core/audio/SoundEngine';
 import { t, tf, type TranslationKey } from '../core/i18n/translations';
 import type { Locale } from '../core/storage/types';
@@ -74,8 +74,10 @@ export const BotSelectorPanel: React.FC<BotSelectorPanelProps> = ({
   const activeTierMeta =
     activeTier === 'all' ? null : BOT_TIERS.find((tier) => tier.id === activeTier) ?? null;
 
-  const selectedCopy = selectedBot.copy[locale];
-  const sampleQuote = selectedCopy.openingLines[0] ?? selectedCopy.tagline;
+  const isSelectedVisible = useMemo(
+    () => filteredBots.some((bot) => bot.id === selectedBot.id),
+    [filteredBots, selectedBot.id],
+  );
 
   return (
     <div className="eq-stack-sm" style={{ gap: 12 }}>
@@ -164,81 +166,44 @@ export const BotSelectorPanel: React.FC<BotSelectorPanelProps> = ({
         )}
       </div>
 
-      {/* Selected Bot Spotlight Card */}
-      <div className="eq-bot-spotlight" aria-live="polite">
-        <div className="eq-row" style={{ gap: 12, alignItems: 'flex-start' }}>
-          <BotAvatar bot={selectedBot} size={52} decorative />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>
-                  {selectedBot.name}
-                </strong>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {selectedBot.era}
-                </span>
-              </div>
-              <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                <span
-                  className="eq-badge eq-badge--forest eq-mono"
-                  style={{ fontVariantNumeric: 'tabular-nums' }}
-                >
-                  {tf(locale, 'botsEloBadge', { elo: selectedBot.estimatedElo })}
-                </span>
-                {selectedBot.supportsBlindfold && (
-                  <span className="eq-badge eq-badge--gold">
-                    <EyeOff size={12} aria-hidden="true" />
-                    {t(locale, 'botsBlindfoldReady')}
-                  </span>
-                )}
-              </div>
-            </div>
-            <p
-              style={{
-                margin: '4px 0 0',
-                fontSize: '0.82rem',
-                fontWeight: 600,
-                color: 'var(--text-accent)',
-              }}
-            >
-              {selectedCopy.tagline}
-            </p>
-            <p
-              style={{
-                margin: '6px 0 0',
-                fontSize: '0.8rem',
-                color: 'var(--text-secondary)',
-                lineHeight: 1.45,
-              }}
-            >
-              {selectedCopy.bio}
-            </p>
+      {/* Compact Active Selection Summary Bar */}
+      <div className="eq-bot-selected-bar" aria-live="polite">
+        <div className="eq-row" style={{ gap: 8, minWidth: 0, flex: '1 1 auto' }}>
+          <BotAvatar bot={selectedBot} size={28} decorative />
+          <div style={{ minWidth: 0, display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              {t(locale, 'botsSelectedLabel')}:
+            </span>
+            <strong style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+              {selectedBot.name}
+            </strong>
           </div>
         </div>
-
-        <blockquote className="eq-bot-dialogue">
-          <Sparkles size={14} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
-          <span>“{sampleQuote}”</span>
-        </blockquote>
-
-        {selectedBot.supportsBlindfold && onEnableBlindfoldVoice && (
-          <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <div className="eq-row" style={{ gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+          <span
+            className="eq-badge eq-badge--forest eq-mono"
+            style={{ fontVariantNumeric: 'tabular-nums' }}
+          >
+            {tf(locale, 'botsEloBadge', { elo: selectedBot.estimatedElo })}
+          </span>
+          {!isSelectedVisible && (
             <button
               type="button"
-              className={`eq-pill ${blindfoldVoiceActive ? 'eq-pill--active' : ''}`}
-              aria-pressed={blindfoldVoiceActive}
-              onClick={onEnableBlindfoldVoice}
+              className="eq-btn eq-btn--ghost eq-btn--sm"
+              style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+              onClick={() => {
+                setActiveTier('all');
+                setQuery('');
+                soundEngine.play('click');
+              }}
             >
-              <Volume2 size={14} aria-hidden="true" />
-              {blindfoldVoiceActive
-                ? t(locale, 'botsBlindfoldVoiceActive')
-                : t(locale, 'botsEnableBlindfoldVoice')}
+              {t(locale, 'botsSelectedHiddenHint')}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Responsive Bot Roster Grid */}
+      {/* Responsive Bot Roster Grid (selected bot expands cleanly in-place) */}
       {filteredBots.length === 0 ? (
         <div
           className="eq-card eq-card--subtle"
@@ -255,19 +220,106 @@ export const BotSelectorPanel: React.FC<BotSelectorPanelProps> = ({
           {filteredBots.map((bot) => {
             const isSelected = bot.id === selectedBot.id;
             const botCopy = bot.copy[locale];
+            if (isSelected) {
+              const sampleQuote = botCopy.openingLines[0] ?? botCopy.tagline;
+              return (
+                <div
+                  key={bot.id}
+                  className="eq-bot-card eq-bot-card--selected"
+                  role="region"
+                  aria-label={`${bot.name} (${t(locale, 'botsSelectedBadge')})`}
+                >
+                  <div className="eq-row-between" style={{ gap: 10, width: '100%', alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                    <div className="eq-row" style={{ gap: 10, alignItems: 'center', minWidth: 0, flex: '1 1 180px' }}>
+                      <BotAvatar bot={bot} size={46} decorative />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.96rem', color: 'var(--text-primary)' }}>
+                            {bot.name}
+                          </strong>
+                          <span className="eq-bot-card-era">{bot.era}</span>
+                        </div>
+                        <p
+                          style={{
+                            margin: '3px 0 0',
+                            fontSize: '0.8rem',
+                            fontWeight: 600,
+                            color: 'var(--text-accent)',
+                          }}
+                        >
+                          {botCopy.tagline}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="eq-row" style={{ gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                      <span className="eq-bot-selected-pill">
+                        <Check size={12} aria-hidden="true" />
+                        {t(locale, 'botsSelectedBadge')}
+                      </span>
+                      <span
+                        className="eq-badge eq-badge--forest eq-mono"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {tf(locale, 'botsEloBadge', { elo: bot.estimatedElo })}
+                      </span>
+                      {bot.supportsBlindfold && (
+                        <span className="eq-badge eq-badge--gold">
+                          <EyeOff size={12} aria-hidden="true" />
+                          {t(locale, 'botsBlindfoldReady')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: '0.8rem',
+                      color: 'var(--text-secondary)',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    {botCopy.bio}
+                  </p>
+
+                  <blockquote className="eq-bot-dialogue" style={{ width: '100%' }}>
+                    <Sparkles size={14} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>“{sampleQuote}”</span>
+                  </blockquote>
+
+                  {bot.supportsBlindfold && onEnableBlindfoldVoice && (
+                    <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`eq-pill ${blindfoldVoiceActive ? 'eq-pill--active' : ''}`}
+                        aria-pressed={blindfoldVoiceActive}
+                        onClick={onEnableBlindfoldVoice}
+                      >
+                        <Volume2 size={14} aria-hidden="true" />
+                        {blindfoldVoiceActive
+                          ? t(locale, 'botsBlindfoldVoiceActive')
+                          : t(locale, 'botsEnableBlindfoldVoice')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             return (
               <button
                 key={bot.id}
                 type="button"
-                aria-pressed={isSelected}
-                className={`eq-bot-card ${isSelected ? 'eq-bot-card--selected' : ''}`}
+                aria-pressed={false}
+                className="eq-bot-card"
                 onClick={() => {
                   onSelectBot(bot);
                   soundEngine.play('click');
                 }}
               >
                 <div className="eq-row" style={{ gap: 10, alignItems: 'center', width: '100%' }}>
-                  <BotAvatar bot={bot} size={42} decorative />
+                  <BotAvatar bot={bot} size={40} decorative />
                   <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
                     <div className="eq-bot-card-name">{bot.name}</div>
                     <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 2 }}>

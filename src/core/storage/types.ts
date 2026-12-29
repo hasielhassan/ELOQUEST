@@ -194,7 +194,7 @@ export interface UserState {
   voiceRate?: number;
   /** Visual blindfold board mode hiding piece glyphs while preserving coordinates & ARIA (default false). */
   blindfoldMode?: boolean;
-  /** Last selected historical personality bot ID (default 'alan-turing'). */
+  /** Last selected historical personality bot ID (default 'marie-antoinette'). */
   selectedBotId?: string;
   /** Whether Tier 1 Browser AI prose polish is enabled for Coach Nova and bot banter (default true). */
   coachLlmEnabled?: boolean;

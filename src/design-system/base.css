@@ -213,11 +213,11 @@ img {
 }
 
 .eq-animate-in {
-  animation: eqFadeUp 0.3s var(--ease-out) both;
+  animation: eqFadeUp 0.3s var(--ease-out) backwards;
 }
 
 .eq-animate-pop {
-  animation: eqPopIn 0.24s var(--ease-spring) both;
+  animation: eqPopIn 0.24s var(--ease-spring) backwards;
 }
 
 .eq-sr-only {
