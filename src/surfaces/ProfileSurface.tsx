@@ -1156,126 +1156,138 @@ export const ProfileSurface: React.FC = () => {
           </div>
         </div>
 
-        {/* Voice Coaching & Blindfold Mode Settings */}
-        <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 12 }}>
-          <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <div className="eq-row" style={{ gap: 8 }}>
-              <Volume2 size={16} color="var(--text-accent)" aria-hidden="true" />
-              <div className="eq-display-kicker">{t(user.locale, 'voiceSectionTitle')}</div>
-            </div>
-            {speechSupported && (
-              <button
-                type="button"
-                className="eq-btn eq-btn--outline eq-btn--sm"
-                onClick={() => {
-                  webSpeechEngine.unlock();
-                  void webSpeechEngine.speak(t(user.locale, 'voiceTestPhrase'), {
-                    locale: user.locale,
-                    rate: currentVoiceRate,
-                    force: true,
-                    category: 'ui',
-                  });
-                }}
-              >
-                <Volume2 size={14} aria-hidden="true" />
-                {t(user.locale, 'voiceTestBtn')}
-              </button>
-            )}
-          </div>
-
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-            {t(user.locale, 'voiceSectionDesc')}
-          </p>
-
-          {!speechSupported && (
-            <div
-              role="status"
-              className="eq-card"
-              style={{
-                padding: 10,
-                fontSize: '0.8rem',
-                background: 'var(--bg-warning-subtle)',
-                color: 'var(--text-warning)',
-              }}
-            >
-              {t(user.locale, 'voiceUnsupportedNote')}
-            </div>
-          )}
-
-          <div className="eq-stack-sm" style={{ gap: 6 }}>
-            <span className="eq-display-kicker">{t(user.locale, 'voiceVerbosityLabel')}</span>
-            <div
-              className="eq-row"
-              style={{ gap: 8, flexWrap: 'wrap' }}
-              role="group"
-              aria-label={t(user.locale, 'voiceVerbosityLabel')}
-            >
-              {voiceVerbosityOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={currentVoiceVerbosity === opt.value}
-                  className={`eq-pill ${currentVoiceVerbosity === opt.value ? 'eq-pill--active' : ''}`}
-                  onClick={() => setVoiceVerbosity(opt.value)}
-                >
-                  {t(user.locale, opt.labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="eq-grid-2" style={{ alignItems: 'center' }}>
-            <div className="eq-stack-sm" style={{ gap: 6 }}>
-              <div className="eq-row-between" style={{ fontSize: '0.82rem' }}>
-                <label htmlFor="profile-voice-rate-slider" style={{ fontWeight: 600 }}>
-                  {t(user.locale, 'voiceRateLabel')}
-                </label>
-                <span className="eq-mono" style={{ fontWeight: 700, color: 'var(--text-accent)' }}>
-                  {tf(user.locale, 'voiceRateValue', { rate: currentVoiceRate.toFixed(2) })}
-                </span>
-              </div>
-              <input
-                id="profile-voice-rate-slider"
-                type="range"
-                min={VOICE_RATE_MIN}
-                max={VOICE_RATE_MAX}
-                step={0.05}
-                value={currentVoiceRate}
-                onChange={(e) => setVoiceRate(Number.parseFloat(e.target.value))}
-                style={{ width: '100%', accentColor: 'var(--accent-primary)' }}
-              />
-            </div>
-
-            <div className="eq-stack-sm" style={{ gap: 4 }}>
-              <label className="eq-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={Boolean(user.blindfoldMode)}
-                  onChange={(e) => setBlindfoldMode(e.target.checked)}
-                />
-                <span className="eq-switch-track" aria-hidden="true" />
-                <span className="eq-row" style={{ gap: 6 }}>
-                  <EyeOff size={15} aria-hidden="true" />
-                  <span>{t(user.locale, 'blindfoldModeLabel')}</span>
-                </span>
-              </label>
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                {t(user.locale, 'blindfoldModeDesc')}
+        {/* Progressive Disclosure Drawers for Power-User & Advanced Settings */}
+        <div className="eq-stack-sm" style={{ gap: 10 }}>
+          {/* 1. Voice Coaching & Blindfold Mode */}
+          <details className="eq-disclosure">
+            <summary>
+              <span className="eq-disclosure-summary-main">
+                <Volume2 size={16} color="var(--text-accent)" aria-hidden="true" />
+                <span>{t(user.locale, 'voiceSectionTitle')}</span>
               </span>
-            </div>
-          </div>
-        </div>
-
-        {/* AI Coach Engine & Lichess Explorer (PKCE) Settings */}
-        <div className="eq-grid-2">
-          {/* AI Coach Engine Card */}
-          <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 10 }}>
-            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <div className="eq-row" style={{ gap: 8 }}>
-                <Sparkles size={16} color="var(--text-accent)" aria-hidden="true" />
-                <div className="eq-display-kicker">{t(user.locale, 'coachEngineTitle')}</div>
+              <span className="eq-badge eq-badge--forest">
+                {user.blindfoldMode
+                  ? t(user.locale, 'blindfoldToggleOn')
+                  : t(
+                      user.locale,
+                      voiceVerbosityOptions.find((o) => o.value === currentVoiceVerbosity)
+                        ?.labelKey ?? 'voiceOff',
+                    )}
+              </span>
+            </summary>
+            <div className="eq-disclosure-body">
+              <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)', flex: '1 1 220px' }}>
+                  {t(user.locale, 'voiceSectionDesc')}
+                </p>
+                {speechSupported && (
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    onClick={() => {
+                      webSpeechEngine.unlock();
+                      void webSpeechEngine.speak(t(user.locale, 'voiceTestPhrase'), {
+                        locale: user.locale,
+                        rate: currentVoiceRate,
+                        force: true,
+                        category: 'ui',
+                      });
+                    }}
+                  >
+                    <Volume2 size={14} aria-hidden="true" />
+                    {t(user.locale, 'voiceTestBtn')}
+                  </button>
+                )}
               </div>
+
+              {!speechSupported && (
+                <div
+                  role="status"
+                  className="eq-card"
+                  style={{
+                    padding: 10,
+                    fontSize: '0.8rem',
+                    background: 'var(--bg-warning-subtle)',
+                    color: 'var(--text-warning)',
+                  }}
+                >
+                  {t(user.locale, 'voiceUnsupportedNote')}
+                </div>
+              )}
+
+              <div className="eq-stack-sm" style={{ gap: 6 }}>
+                <span className="eq-display-kicker">{t(user.locale, 'voiceVerbosityLabel')}</span>
+                <div
+                  className="eq-row"
+                  style={{ gap: 8, flexWrap: 'wrap' }}
+                  role="group"
+                  aria-label={t(user.locale, 'voiceVerbosityLabel')}
+                >
+                  {voiceVerbosityOptions.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={currentVoiceVerbosity === opt.value}
+                      className={`eq-pill ${currentVoiceVerbosity === opt.value ? 'eq-pill--active' : ''}`}
+                      onClick={() => setVoiceVerbosity(opt.value)}
+                    >
+                      {t(user.locale, opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="eq-grid-2" style={{ alignItems: 'center' }}>
+                <div className="eq-stack-sm" style={{ gap: 6 }}>
+                  <div className="eq-row-between" style={{ fontSize: '0.82rem' }}>
+                    <label htmlFor="profile-voice-rate-slider" style={{ fontWeight: 600 }}>
+                      {t(user.locale, 'voiceRateLabel')}
+                    </label>
+                    <span className="eq-mono" style={{ fontWeight: 700, color: 'var(--text-accent)' }}>
+                      {tf(user.locale, 'voiceRateValue', { rate: currentVoiceRate.toFixed(2) })}
+                    </span>
+                  </div>
+                  <input
+                    id="profile-voice-rate-slider"
+                    type="range"
+                    min={VOICE_RATE_MIN}
+                    max={VOICE_RATE_MAX}
+                    step={0.05}
+                    value={currentVoiceRate}
+                    onChange={(e) => setVoiceRate(Number.parseFloat(e.target.value))}
+                    style={{ width: '100%', accentColor: 'var(--accent-primary)' }}
+                  />
+                </div>
+
+                <div className="eq-stack-sm" style={{ gap: 4 }}>
+                  <label className="eq-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={Boolean(user.blindfoldMode)}
+                      onChange={(e) => setBlindfoldMode(e.target.checked)}
+                    />
+                    <span className="eq-switch-track" aria-hidden="true" />
+                    <span className="eq-row" style={{ gap: 6 }}>
+                      <EyeOff size={15} aria-hidden="true" />
+                      <span>{t(user.locale, 'blindfoldModeLabel')}</span>
+                    </span>
+                  </label>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                    {t(user.locale, 'blindfoldModeDesc')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          {/* 2. AI Coach Engine & Opt-In Local Neural Packs */}
+          <details className="eq-disclosure">
+            <summary>
+              <span className="eq-disclosure-summary-main">
+                <Sparkles size={16} color="var(--text-accent)" aria-hidden="true" />
+                <span>{t(user.locale, 'profileAdvancedAiTitle')}</span>
+              </span>
               <span
                 className={`eq-badge ${tier1Status?.available ? 'eq-badge--gold' : 'eq-badge--forest'}`}
               >
@@ -1283,60 +1295,64 @@ export const ProfileSurface: React.FC = () => {
                   ? t(user.locale, 'coachTier1Badge')
                   : t(user.locale, 'coachTier0Badge')}
               </span>
-            </div>
+            </summary>
+            <div className="eq-disclosure-body">
+              <div className="eq-card eq-stack-sm" style={{ gap: 10 }}>
+                <div className="eq-display-kicker">{t(user.locale, 'coachEngineTitle')}</div>
+                <div className="eq-stack-sm" style={{ gap: 6 }}>
+                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {t(user.locale, 'coachTier0Label')}
+                    </strong>
+                    <span style={{ color: 'var(--text-accent)', fontWeight: 600 }}>
+                      {t(user.locale, 'coachTier0AlwaysReady')}
+                    </span>
+                  </div>
+                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {t(user.locale, 'coachTier1Label')}
+                    </strong>
+                    <span
+                      style={{
+                        color: tier1Status?.available ? 'var(--text-gold)' : 'var(--text-muted)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {tier1Status?.available
+                        ? t(user.locale, 'coachTier1Available')
+                        : t(user.locale, 'coachTier1Unavailable')}
+                    </span>
+                  </div>
+                </div>
 
-            <div className="eq-stack-sm" style={{ gap: 6 }}>
-              <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
-                <strong style={{ color: 'var(--text-primary)' }}>
-                  {t(user.locale, 'coachTier0Label')}
-                </strong>
-                <span style={{ color: 'var(--text-accent)', fontWeight: 600 }}>
-                  {t(user.locale, 'coachTier0AlwaysReady')}
-                </span>
-              </div>
-              <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap', fontSize: '0.82rem' }}>
-                <strong style={{ color: 'var(--text-primary)' }}>
-                  {t(user.locale, 'coachTier1Label')}
-                </strong>
-                <span
-                  style={{
-                    color: tier1Status?.available ? 'var(--text-gold)' : 'var(--text-muted)',
-                    fontWeight: 600,
-                  }}
-                >
-                  {tier1Status?.available
-                    ? t(user.locale, 'coachTier1Available')
-                    : t(user.locale, 'coachTier1Unavailable')}
-                </span>
-              </div>
-            </div>
-
-            <div className="eq-stack-sm" style={{ gap: 4 }}>
-              <label className="eq-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={user.coachLlmEnabled !== false}
-                  onChange={(e) => setCoachLlmEnabled(e.target.checked)}
-                />
-                <span className="eq-switch-track" aria-hidden="true" />
-                <span>{t(user.locale, 'coachEnableLlmLabel')}</span>
-              </label>
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                {t(user.locale, 'coachEnableLlmDesc')}
-              </span>
-            </div>
-          </div>
-
-          {/* Lichess Explorer Connection (PKCE) Card */}
-          <div className="eq-card eq-card--subtle eq-stack-sm" style={{ gap: 10 }}>
-            <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <div className="eq-row" style={{ gap: 8 }}>
-                <Globe size={16} color="var(--text-accent)" aria-hidden="true" />
-                <div className="eq-display-kicker">
-                  {t(user.locale, 'explorerLichessSectionTitle')}
+                <div className="eq-stack-sm" style={{ gap: 4 }}>
+                  <label className="eq-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={user.coachLlmEnabled !== false}
+                      onChange={(e) => setCoachLlmEnabled(e.target.checked)}
+                    />
+                    <span className="eq-switch-track" aria-hidden="true" />
+                    <span>{t(user.locale, 'coachEnableLlmLabel')}</span>
+                  </label>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                    {t(user.locale, 'coachEnableLlmDesc')}
+                  </span>
                 </div>
               </div>
+
+              <LocalModelsPanel />
+            </div>
+          </details>
+
+          {/* 3. Lichess Explorer Connection (PKCE) */}
+          <details className="eq-disclosure">
+            <summary>
+              <span className="eq-disclosure-summary-main">
+                <Globe size={16} color="var(--text-accent)" aria-hidden="true" />
+                <span>{t(user.locale, 'explorerLichessSectionTitle')}</span>
+              </span>
               <span
                 className={`eq-badge ${lichessAuth.connected ? 'eq-badge--forest' : 'eq-badge--gold'}`}
               >
@@ -1344,78 +1360,91 @@ export const ProfileSurface: React.FC = () => {
                   ? t(user.locale, 'explorerLichessConnected')
                   : t(user.locale, 'explorerLichessDisconnected')}
               </span>
+            </summary>
+            <div className="eq-disclosure-body">
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {t(user.locale, 'explorerLichessDesc')}
+              </p>
+
+              <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                {lichessAuth.connected ? (
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--outline eq-btn--sm"
+                    disabled={lichessBusy}
+                    onClick={() => void handleDisconnectLichess()}
+                  >
+                    <LogOut size={14} aria-hidden="true" />
+                    {t(user.locale, 'explorerDisconnectLichess')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="eq-btn eq-btn--coral eq-btn--sm"
+                    disabled={lichessBusy || !pwa.isOnline}
+                    onClick={() => void handleConnectLichess()}
+                  >
+                    <Link2 size={14} aria-hidden="true" />
+                    {t(user.locale, 'explorerConnectLichess')}
+                  </button>
+                )}
+                {!lichessAuth.connected && (
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                    {t(user.locale, 'explorerLichessStatusOff')}
+                  </span>
+                )}
+              </div>
             </div>
+          </details>
 
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              {t(user.locale, 'explorerLichessDesc')}
-            </p>
-
-            <div className="eq-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              {lichessAuth.connected ? (
+          {/* 4. Data Export / Import / Reset */}
+          <details className="eq-disclosure">
+            <summary>
+              <span className="eq-disclosure-summary-main">
+                <Download size={16} color="var(--text-accent)" aria-hidden="true" />
+                <span>{t(user.locale, 'profileBackupDataTitle')}</span>
+              </span>
+            </summary>
+            <div className="eq-disclosure-body">
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {t(user.locale, 'profileBackupDesc')}
+              </p>
+              <div className="eq-row" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <button
                   type="button"
                   className="eq-btn eq-btn--outline eq-btn--sm"
-                  disabled={lichessBusy}
-                  onClick={() => void handleDisconnectLichess()}
+                  onClick={handleDownloadBackup}
                 >
-                  <LogOut size={14} aria-hidden="true" />
-                  {t(user.locale, 'explorerDisconnectLichess')}
+                  <Download size={15} aria-hidden="true" /> {t(user.locale, 'exportBackup')}
                 </button>
-              ) : (
+
                 <button
                   type="button"
-                  className="eq-btn eq-btn--coral eq-btn--sm"
-                  disabled={lichessBusy || !pwa.isOnline}
-                  onClick={() => void handleConnectLichess()}
+                  className="eq-btn eq-btn--outline eq-btn--sm"
+                  onClick={() => fileInputRef.current?.click()}
                 >
-                  <Link2 size={14} aria-hidden="true" />
-                  {t(user.locale, 'explorerConnectLichess')}
+                  <Upload size={15} aria-hidden="true" /> {t(user.locale, 'importBackup')}
                 </button>
-              )}
-              {!lichessAuth.connected && (
-                <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                  {t(user.locale, 'explorerLichessStatusOff')}
-                </span>
-              )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json"
+                  className="eq-sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={handleFileImport}
+                />
+
+                <button
+                  type="button"
+                  className="eq-btn eq-btn--danger eq-btn--sm"
+                  onClick={() => setConfirmResetOpen(true)}
+                >
+                  <Trash2 size={15} aria-hidden="true" /> {t(user.locale, 'resetProgress')}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-
-        {/* Stage P3: Opt-In Local Neural Packs & Edge AI Settings */}
-        <LocalModelsPanel />
-
-        {/* Data Export / Import / Reset */}
-        <div className="eq-row" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <button
-            type="button"
-            className="eq-btn eq-btn--outline eq-btn--sm"
-            onClick={handleDownloadBackup}
-          >
-            <Download size={15} aria-hidden="true" /> {t(user.locale, 'exportBackup')}
-          </button>
-
-          <button
-            type="button"
-            className="eq-btn eq-btn--outline eq-btn--sm"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={15} aria-hidden="true" /> {t(user.locale, 'importBackup')}
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            className="eq-sr-only"
-            onChange={handleFileImport}
-          />
-
-          <button
-            type="button"
-            className="eq-btn eq-btn--danger eq-btn--sm"
-            onClick={() => setConfirmResetOpen(true)}
-          >
-            <Trash2 size={15} aria-hidden="true" /> {t(user.locale, 'resetProgress')}
-          </button>
+          </details>
         </div>
 
         {/* Legal, Privacy & Open-Source Attributions (Stockfish 19 GPLv3) */}

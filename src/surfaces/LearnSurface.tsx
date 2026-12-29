@@ -734,7 +734,8 @@ export const LearnSurface: React.FC = () => {
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     gap: 16,
-                    borderColor: active ? 'var(--border-strong)' : 'var(--border-subtle)',
+                    borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                    boxShadow: active ? 'var(--shadow-sm)' : undefined,
                   }}
                 >
                   <div className="eq-stack-sm">

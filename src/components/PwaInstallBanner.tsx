@@ -119,23 +119,24 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
             <div
               aria-hidden="true"
               style={{
-                width: 40,
-                height: 40,
+                width: 38,
+                height: 38,
                 borderRadius: 12,
-                background: 'rgba(255,255,255,0.14)',
+                background: 'var(--bg-forest-subtle)',
+                color: 'var(--text-accent)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
               }}
             >
-              <Smartphone size={20} />
+              <Smartphone size={19} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
                 {t(locale, 'pwaInstallTitle')}
               </div>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-on-hero-muted)' }}>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                 {t(locale, 'pwaInstallBody')}
               </div>
             </div>
@@ -145,7 +146,7 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
             <button
               type="button"
               id="pwa-banner-install-btn"
-              className="eq-btn eq-btn--coral eq-btn--sm"
+              className="eq-btn eq-btn--outline eq-btn--sm"
               onClick={() => void triggerPwaInstall()}
             >
               <Download size={15} aria-hidden="true" />
@@ -156,7 +157,7 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
               aria-label={t(locale, 'dismiss')}
               onClick={handleDismissInstallPromo}
               style={{
-                color: 'rgba(255,255,255,0.88)',
+                color: 'var(--text-muted)',
                 minWidth: 44,
                 minHeight: 44,
                 borderRadius: '50%',

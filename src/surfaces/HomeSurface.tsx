@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Flame,
-  Play,
   Sparkles,
   Star,
   Swords,
@@ -59,15 +58,6 @@ export const HomeSurface: React.FC = () => {
             </span>
           </div>
         </div>
-
-        <button
-          type="button"
-          className="eq-btn eq-btn--primary"
-          onClick={() => openLearnWithIntent({ nodeId: nextNode.id })}
-        >
-          <Play size={15} aria-hidden="true" />
-          {t(user.locale, 'continuePath')}
-        </button>
       </div>
 
       {/* Top Editorial Bento Row */}
@@ -290,10 +280,11 @@ export const HomeSurface: React.FC = () => {
                     minWidth: 0,
                     textAlign: 'left',
                     borderColor: isNext
-                      ? 'var(--border-strong)'
+                      ? 'var(--accent-primary)'
                       : done
                         ? 'var(--eq-best)'
                         : 'var(--border-subtle)',
+                    boxShadow: isNext ? 'var(--shadow-sm)' : undefined,
                   }}
                 >
                   <div

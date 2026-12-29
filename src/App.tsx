@@ -73,7 +73,11 @@ const ToastStack: React.FC = () => {
   if (visibleToasts.length === 0) return null;
 
   return (
-    <div className="eq-toast-stack">
+    <div
+      className="eq-toast-stack"
+      role="region"
+      aria-label={t(user.locale, 'notificationsRegionLabel')}
+    >
       {visibleToasts.map((toast) => {
         const isError = toast.tone === 'error';
         return (
@@ -142,7 +146,7 @@ const AppShellRouter: React.FC = () => {
   return (
     <>
       <NavigationShell>
-        <PwaInstallBanner />
+        <PwaInstallBanner showInstallPromo={route === 'home'} />
         <Suspense fallback={<SurfaceFallback />}>
           {route === 'home' && <HomeSurface />}
           {route === 'learn' && <LearnSurface />}
