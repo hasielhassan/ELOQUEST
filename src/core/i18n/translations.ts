@@ -708,6 +708,11 @@ export const TRANSLATIONS = {
     fogHiddenSquare: 'hidden in fog',
     fogCasualNote: 'Fog of War private rooms are always unrated and reveal the full game after finish.',
     fogSpectatorNotice: 'Spectator view stays hidden in fog until the match finishes.',
+    matchOptionsLabel: 'Match options',
+    newMatchSetup: 'Change opponent or settings',
+    profileAdvancedAiTitle: 'AI coach and local neural packs',
+    profileBackupDataTitle: 'Backup and reset data',
+    notificationsRegionLabel: 'Notifications',
   },
   es: {
     // ==================== EXISTING CORE KEYS (BACKWARDS-COMPATIBLE) ====================
@@ -1417,6 +1422,11 @@ export const TRANSLATIONS = {
     fogHiddenSquare: 'oculta en la niebla',
     fogCasualNote: 'Las salas privadas de Niebla de guerra son siempre amistosas y revelan la partida al finalizar.',
     fogSpectatorNotice: 'La vista de espectador permanece oculta en la niebla hasta que termina la partida.',
+    matchOptionsLabel: 'Opciones de partida',
+    newMatchSetup: 'Cambiar rival o ajustes',
+    profileAdvancedAiTitle: 'Entrenador IA y modelos locales',
+    profileBackupDataTitle: 'Respaldo y reinicio de datos',
+    notificationsRegionLabel: 'Notificaciones',
   },
 } as const;
 

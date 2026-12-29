@@ -360,7 +360,8 @@ export const LocalModelsPanel: React.FC = () => {
                   type="file"
                   accept=".onnx,.gguf,.bin,.wasm"
                   className="eq-sr-only"
-                  aria-label={`${t(user.locale, 'modelsImportFile')}: ${pack.name}`}
+                  tabIndex={-1}
+                  aria-hidden="true"
                   onChange={(e) => void handleImportFile(pack, e)}
                 />
 

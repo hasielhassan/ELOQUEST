@@ -32,7 +32,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BotAvatar } from '../components/BotAvatar';
 import { BotSelectorPanel } from '../components/BotSelectorPanel';
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
@@ -2732,42 +2731,35 @@ export const ArenaSurface: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Active Historical Bot Dialogue Banner */}
+                  {/* Compact Historical Bot Dialogue Ribbon (avoids duplicating PlayerStrip avatar/name/Elo) */}
                   {playMode === 'ai' && (
                     <div className="eq-bot-match-banner">
-                      <BotAvatar bot={selectedBot} size={40} decorative />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="eq-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: '0.86rem' }}>{selectedBot.name}</strong>
-                          <span className="eq-badge eq-badge--forest eq-mono" style={{ fontSize: '0.7rem' }}>
-                            {tf(user.locale, 'botsEloBadge', { elo: selectedBot.estimatedElo })}
+                      <p className="eq-bot-dialogue-inline" aria-live="polite" style={{ flex: '1 1 180px', minWidth: 0 }}>
+                        “{botDialogue}”
+                      </p>
+                      <div className="eq-row" style={{ gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                        {botLastFromBook && (
+                          <span className="eq-badge eq-badge--gold" style={{ fontSize: '0.7rem' }}>
+                            {t(user.locale, 'botsBookMoveBadge')}
                           </span>
-                          {botLastFromBook && (
-                            <span className="eq-badge eq-badge--gold" style={{ fontSize: '0.7rem' }}>
-                              {t(user.locale, 'botsBookMoveBadge')}
-                            </span>
-                          )}
-                          {selectedBot.supportsBlindfold && (
-                            <button
-                              type="button"
-                              className={`eq-pill ${
-                                user.blindfoldMode && user.voiceVerbosity === 'blindfold'
-                                  ? 'eq-pill--active'
-                                  : ''
-                              }`}
-                              style={{ padding: '4px 10px', fontSize: '0.72rem' }}
-                              onClick={handleEnableBlindfoldVoice}
-                            >
-                              <EyeOff size={12} aria-hidden="true" />
-                              {user.blindfoldMode && user.voiceVerbosity === 'blindfold'
-                                ? t(user.locale, 'botsBlindfoldVoiceActive')
-                                : t(user.locale, 'botsEnableBlindfoldVoice')}
-                            </button>
-                          )}
-                        </div>
-                        <p className="eq-bot-dialogue-inline" aria-live="polite">
-                          “{botDialogue}”
-                        </p>
+                        )}
+                        {selectedBot.supportsBlindfold && (
+                          <button
+                            type="button"
+                            className={`eq-pill ${
+                              user.blindfoldMode && user.voiceVerbosity === 'blindfold'
+                                ? 'eq-pill--active'
+                                : ''
+                            }`}
+                            style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                            onClick={handleEnableBlindfoldVoice}
+                          >
+                            <EyeOff size={12} aria-hidden="true" />
+                            {user.blindfoldMode && user.voiceVerbosity === 'blindfold'
+                              ? t(user.locale, 'botsBlindfoldVoiceActive')
+                              : t(user.locale, 'botsEnableBlindfoldVoice')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -2853,7 +2845,7 @@ export const ArenaSurface: React.FC = () => {
                     )}
                     <div
                       className={user.blindfoldMode ? 'eq-board--blindfold' : undefined}
-                      style={{ flex: 1 }}
+                      style={{ flex: 1, minWidth: 0 }}
                     >
                       <ChessBoard
                         fen={displayedFen}
@@ -2983,80 +2975,113 @@ export const ArenaSurface: React.FC = () => {
                     {coachMsg.body}
                   </div>
 
-                  {/* Compact Layer A Voice Coaching & Blindfold Controls */}
-                  <div className="eq-voice-controls">
-                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      <span className="eq-row" style={{ gap: 6, fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                        {(user.voiceVerbosity ?? 'off') === 'off' ? (
-                          <VolumeX size={14} aria-hidden="true" />
-                        ) : (
-                          <Volume2 size={14} color="var(--text-accent)" aria-hidden="true" />
-                        )}
-                        {t(user.locale, 'voiceVerbosityLabel')}
-                      </span>
-                      <button
-                        type="button"
-                        aria-pressed={Boolean(user.blindfoldMode)}
-                        className={`eq-pill ${user.blindfoldMode ? 'eq-pill--active' : ''}`}
-                        style={{ padding: '4px 10px', fontSize: '0.74rem' }}
-                        onClick={() => setBlindfoldMode(!user.blindfoldMode)}
-                      >
-                        <EyeOff size={13} aria-hidden="true" />
-                        {user.blindfoldMode
-                          ? t(user.locale, 'blindfoldToggleOn')
-                          : t(user.locale, 'blindfoldToggleOff')}
-                      </button>
-                    </div>
-                    <div
-                      className="eq-row"
-                      style={{ gap: 6, flexWrap: 'wrap' }}
-                      role="group"
-                      aria-label={t(user.locale, 'voiceVerbosityLabel')}
+                  {premove && (
+                    <button
+                      type="button"
+                      className="eq-badge eq-badge--coral"
+                      style={{ cursor: 'pointer', border: 0, alignSelf: 'flex-start' }}
+                      onClick={() => updatePremove(null)}
                     >
-                      {VOICE_MODES.map((opt) => (
+                      {t(user.locale, 'premoveQueuedStatus')}
+                    </button>
+                  )}
+
+                  {/* Secondary Match Options (Progressive Disclosure Drawer) */}
+                  <details className="eq-disclosure">
+                    <summary>
+                      <span className="eq-disclosure-summary-main">
+                        <Sliders size={15} color="var(--text-accent)" aria-hidden="true" />
+                        <span>{t(user.locale, 'matchOptionsLabel')}</span>
+                      </span>
+                      <span className="eq-row" style={{ gap: 6, flexShrink: 0 }}>
+                        {user.blindfoldMode && (
+                          <span className="eq-badge eq-badge--gold">
+                            {t(user.locale, 'blindfoldToggleOn')}
+                          </span>
+                        )}
+                        {(user.voiceVerbosity ?? 'off') !== 'off' && (
+                          <span className="eq-badge eq-badge--forest">
+                            {t(
+                              user.locale,
+                              VOICE_MODES.find((o) => o.value === user.voiceVerbosity)?.labelKey ??
+                                'voiceMoves',
+                            )}
+                          </span>
+                        )}
+                      </span>
+                    </summary>
+                    <div className="eq-disclosure-body">
+                      <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <span
+                          className="eq-row"
+                          style={{
+                            gap: 6,
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {(user.voiceVerbosity ?? 'off') === 'off' ? (
+                            <VolumeX size={14} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={14} color="var(--text-accent)" aria-hidden="true" />
+                          )}
+                          {t(user.locale, 'voiceVerbosityLabel')}
+                        </span>
                         <button
-                          key={opt.value}
                           type="button"
-                          aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
-                          className={`eq-pill ${
-                            (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--active' : ''
-                          }`}
+                          aria-pressed={Boolean(user.blindfoldMode)}
+                          className={`eq-pill ${user.blindfoldMode ? 'eq-pill--forest' : ''}`}
                           style={{ padding: '4px 10px', fontSize: '0.74rem' }}
-                          onClick={() => setVoiceVerbosity(opt.value)}
+                          onClick={() => setBlindfoldMode(!user.blindfoldMode)}
                         >
-                          {t(user.locale, opt.labelKey)}
+                          <EyeOff size={13} aria-hidden="true" />
+                          {user.blindfoldMode
+                            ? t(user.locale, 'blindfoldToggleOn')
+                            : t(user.locale, 'blindfoldToggleOff')}
                         </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {playMode === 'ai' && (
-                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        aria-pressed={user.premoveEnabled !== false}
-                        title={t(user.locale, 'premoveTooltip')}
-                        className={`eq-pill ${user.premoveEnabled !== false ? 'eq-pill--active' : ''}`}
-                        onClick={() => setPremoveEnabled(!(user.premoveEnabled !== false))}
+                      </div>
+                      <div
+                        className="eq-row"
+                        style={{ gap: 6, flexWrap: 'wrap' }}
+                        role="group"
+                        aria-label={t(user.locale, 'voiceVerbosityLabel')}
                       >
-                        <Zap size={13} aria-hidden="true" />
-                        {user.premoveEnabled !== false
-                          ? t(user.locale, 'premoveEnabled')
-                          : t(user.locale, 'premoveDisabled')}
-                      </button>
+                        {VOICE_MODES.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
+                            className={`eq-pill ${
+                              (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--forest' : ''
+                            }`}
+                            style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                            onClick={() => setVoiceVerbosity(opt.value)}
+                          >
+                            {t(user.locale, opt.labelKey)}
+                          </button>
+                        ))}
+                      </div>
 
-                      {premove && (
-                        <button
-                          type="button"
-                          className="eq-badge eq-badge--coral"
-                          style={{ cursor: 'pointer', border: 0 }}
-                          onClick={() => updatePremove(null)}
-                        >
-                          {t(user.locale, 'premoveQueuedStatus')}
-                        </button>
+                      {playMode === 'ai' && (
+                        <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            aria-pressed={user.premoveEnabled !== false}
+                            title={t(user.locale, 'premoveTooltip')}
+                            className={`eq-pill ${user.premoveEnabled !== false ? 'eq-pill--forest' : ''}`}
+                            style={{ padding: '4px 12px', fontSize: '0.76rem' }}
+                            onClick={() => setPremoveEnabled(!(user.premoveEnabled !== false))}
+                          >
+                            <Zap size={13} aria-hidden="true" />
+                            {user.premoveEnabled !== false
+                              ? t(user.locale, 'premoveEnabled')
+                              : t(user.locale, 'premoveDisabled')}
+                          </button>
+                        </div>
                       )}
                     </div>
-                  )}
+                  </details>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
                     <button
@@ -3471,7 +3496,7 @@ export const ArenaSurface: React.FC = () => {
                     </div>
                     <div
                       className={user.blindfoldMode ? 'eq-board--blindfold' : undefined}
-                      style={{ flex: 1 }}
+                      style={{ flex: 1, minWidth: 0 }}
                     >
                       <ChessBoard
                         fen={labFen}
@@ -3913,52 +3938,62 @@ export const ArenaSurface: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Compact Voice & Blindfold Toggles for Analysis Lab */}
-                <div className="eq-voice-controls">
-                  <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <span className="eq-row" style={{ gap: 6, fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                {/* Voice & Blindfold Toggles for Analysis Lab (Progressive Disclosure) */}
+                <details className="eq-disclosure">
+                  <summary>
+                    <span className="eq-disclosure-summary-main">
                       {(user.voiceVerbosity ?? 'off') === 'off' ? (
                         <VolumeX size={14} aria-hidden="true" />
                       ) : (
                         <Volume2 size={14} color="var(--text-accent)" aria-hidden="true" />
                       )}
-                      {t(user.locale, 'voiceVerbosityLabel')}
+                      <span>{t(user.locale, 'voiceSectionTitle')}</span>
                     </span>
-                    <button
-                      type="button"
-                      aria-pressed={Boolean(user.blindfoldMode)}
-                      className={`eq-pill ${user.blindfoldMode ? 'eq-pill--active' : ''}`}
-                      style={{ padding: '4px 10px', fontSize: '0.74rem' }}
-                      onClick={() => setBlindfoldMode(!user.blindfoldMode)}
-                    >
-                      <EyeOff size={13} aria-hidden="true" />
-                      {user.blindfoldMode
-                        ? t(user.locale, 'blindfoldToggleOn')
-                        : t(user.locale, 'blindfoldToggleOff')}
-                    </button>
-                  </div>
-                  <div
-                    className="eq-row"
-                    style={{ gap: 6, flexWrap: 'wrap' }}
-                    role="group"
-                    aria-label={t(user.locale, 'voiceVerbosityLabel')}
-                  >
-                    {VOICE_MODES.map((opt) => (
+                    {user.blindfoldMode && (
+                      <span className="eq-badge eq-badge--gold">
+                        {t(user.locale, 'blindfoldToggleOn')}
+                      </span>
+                    )}
+                  </summary>
+                  <div className="eq-disclosure-body">
+                    <div className="eq-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <span className="eq-display-kicker">{t(user.locale, 'voiceVerbosityLabel')}</span>
                       <button
-                        key={opt.value}
                         type="button"
-                        aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
-                        className={`eq-pill ${
-                          (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--active' : ''
-                        }`}
+                        aria-pressed={Boolean(user.blindfoldMode)}
+                        className={`eq-pill ${user.blindfoldMode ? 'eq-pill--forest' : ''}`}
                         style={{ padding: '4px 10px', fontSize: '0.74rem' }}
-                        onClick={() => setVoiceVerbosity(opt.value)}
+                        onClick={() => setBlindfoldMode(!user.blindfoldMode)}
                       >
-                        {t(user.locale, opt.labelKey)}
+                        <EyeOff size={13} aria-hidden="true" />
+                        {user.blindfoldMode
+                          ? t(user.locale, 'blindfoldToggleOn')
+                          : t(user.locale, 'blindfoldToggleOff')}
                       </button>
-                    ))}
+                    </div>
+                    <div
+                      className="eq-row"
+                      style={{ gap: 6, flexWrap: 'wrap' }}
+                      role="group"
+                      aria-label={t(user.locale, 'voiceVerbosityLabel')}
+                    >
+                      {VOICE_MODES.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={(user.voiceVerbosity ?? 'off') === opt.value}
+                          className={`eq-pill ${
+                            (user.voiceVerbosity ?? 'off') === opt.value ? 'eq-pill--forest' : ''
+                          }`}
+                          style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                          onClick={() => setVoiceVerbosity(opt.value)}
+                        >
+                          {t(user.locale, opt.labelKey)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </details>
               </div>
 
               <MoveHistoryPanel
@@ -4195,6 +4230,20 @@ export const ArenaSurface: React.FC = () => {
                   : es
                     ? 'Jugar revancha'
                     : 'Rematch'}
+              </button>
+              <button
+                type="button"
+                className="eq-btn eq-btn--ghost eq-btn--sm eq-btn--full"
+                onClick={() => {
+                  setGameOverModal(null);
+                  matchActiveRef.current = false;
+                  updatePremove(null);
+                  setBranchContext(null);
+                  setInMatch(false);
+                }}
+              >
+                <Sliders size={14} aria-hidden="true" />
+                {t(user.locale, 'newMatchSetup')}
               </button>
             </div>
           </div>

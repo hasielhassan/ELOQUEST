@@ -82,7 +82,9 @@ export const OnboardingSurface: React.FC = () => {
   const isRetaking =
     user.gamesPlayed > 0 ||
     user.completedPuzzles.length > 0 ||
-    user.xp > 0 ||
+    user.completedNodes.length > 0 ||
+    (user.completedLessonIds?.length ?? 0) > 0 ||
+    user.xp > 50 ||
     user.eloHistory.length > 1;
 
   const [stage, setStage] = useState<OnboardingStage>('welcome');
@@ -661,18 +663,12 @@ export const OnboardingSurface: React.FC = () => {
                     height={864}
                     decoding="async"
                     fetchPriority="high"
+                    className="eq-onboarding-hero-img"
                     alt={
                       es
                         ? 'Piezas de ajedrez de obsidiana sobre un tablero'
                         : 'Sculpted obsidian chess pieces on a chessboard'
                     }
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      minHeight: 210,
-                      maxHeight: 270,
-                      objectFit: 'cover',
-                    }}
                   />
                 </div>
               </div>
@@ -751,7 +747,7 @@ export const OnboardingSurface: React.FC = () => {
                             padding: 13,
                             textAlign: 'left',
                             borderColor: active
-                              ? 'var(--border-strong)'
+                              ? 'var(--accent-primary)'
                               : 'var(--border-subtle)',
                             background: active
                               ? 'var(--bg-forest-subtle)'
@@ -827,10 +823,10 @@ export const OnboardingSurface: React.FC = () => {
                             padding: 13,
                             textAlign: 'left',
                             borderColor: active
-                              ? 'var(--text-coral)'
+                              ? 'var(--accent-primary)'
                               : 'var(--border-subtle)',
                             background: active
-                              ? 'var(--bg-coral-subtle)'
+                              ? 'var(--bg-forest-subtle)'
                               : 'var(--bg-surface)',
                             color: 'var(--text-primary)',
                           }}
@@ -840,7 +836,7 @@ export const OnboardingSurface: React.FC = () => {
                               fontWeight: 700,
                               fontSize: '0.9rem',
                               marginBottom: 2,
-                              color: active ? 'var(--text-coral)' : 'var(--text-primary)',
+                              color: active ? 'var(--text-accent)' : 'var(--text-primary)',
                             }}
                           >
                             {m.name[locale]}
@@ -1385,18 +1381,18 @@ export const OnboardingSurface: React.FC = () => {
       <footer
         className="eq-row"
         style={{
-          marginTop: 24,
-          gap: 14,
+          marginTop: 20,
+          gap: 8,
           justifyContent: 'center',
           flexWrap: 'wrap',
-          fontSize: '0.76rem',
+          fontSize: '0.78rem',
           color: 'var(--text-muted)',
         }}
       >
         <a
           href={privacyHref}
           onClick={openLegal('privacy')}
-          style={{ color: 'var(--text-muted)', textDecoration: 'underline' }}
+          className="eq-footer-link"
         >
           {t(locale, 'profilePrivacyPolicy')}
         </a>
@@ -1404,7 +1400,7 @@ export const OnboardingSurface: React.FC = () => {
         <a
           href={termsHref}
           onClick={openLegal('terms')}
-          style={{ color: 'var(--text-muted)', textDecoration: 'underline' }}
+          className="eq-footer-link"
         >
           {t(locale, 'profileTermsOfService')}
         </a>

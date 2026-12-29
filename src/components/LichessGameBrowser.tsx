@@ -781,6 +781,8 @@ export const LichessGameBrowser: React.FC<LichessGameBrowserProps> = ({
               type="file"
               accept=".pgn,.txt"
               className="eq-sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) void processPgnFile(file);

@@ -555,7 +555,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
               <button
                 type="button"
                 id="header-install-btn"
-                className="eq-icon-circle eq-icon-circle--sm eq-icon-circle--active"
+                className="eq-icon-circle eq-icon-circle--sm"
                 onClick={() => void triggerPwaInstall()}
                 title={t(locale, 'installApp')}
                 aria-label={t(locale, 'installApp')}
@@ -711,17 +711,18 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
                     <div
                       className="eq-row"
                       style={{
-                        gap: 10,
+                        gap: 6,
                         justifyContent: 'center',
-                        paddingTop: 6,
+                        paddingTop: 4,
                         borderTop: '1px solid var(--border-subtle)',
-                        fontSize: '0.72rem',
+                        fontSize: '0.74rem',
                       }}
                     >
                       <a
                         href={privacyHref}
                         onClick={openLegal('privacy')}
-                        style={{ color: 'var(--text-muted)', textDecoration: 'none' }}
+                        className="eq-footer-link"
+                        style={{ textDecoration: 'none' }}
                       >
                         {t(locale, 'profilePrivacyPolicy')}
                       </a>
@@ -731,7 +732,8 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({ children }) =>
                       <a
                         href={termsHref}
                         onClick={openLegal('terms')}
-                        style={{ color: 'var(--text-muted)', textDecoration: 'none' }}
+                        className="eq-footer-link"
+                        style={{ textDecoration: 'none' }}
                       >
                         {t(locale, 'profileTermsOfService')}
                       </a>

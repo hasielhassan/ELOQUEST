@@ -64,6 +64,7 @@
 .eq-topbar > :first-child,
 .eq-topbar-profile {
   min-width: 0;
+  min-height: 44px;
 }
 
 .eq-topbar-profile-text {
@@ -223,8 +224,12 @@
 
 .eq-grid-2 {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
+}
+
+.eq-grid-2 > * {
+  min-width: 0;
 }
 
 @media (min-width: 768px) {
@@ -235,8 +240,12 @@
 
 .eq-grid-3 {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+
+.eq-grid-3 > * {
+  min-width: 0;
 }
 
 @media (min-width: 640px) {
@@ -253,9 +262,13 @@
 
 .eq-grid-12 {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   align-items: start;
+}
+
+.eq-grid-12 > * {
+  min-width: 0;
 }
 
 @media (min-width: 1024px) {
@@ -285,6 +298,7 @@
   gap: 12px;
   align-items: stretch;
   width: 100%;
+  min-width: 0;
   max-width: min(100%, 560px, max(280px, calc(100dvh - 220px)));
   margin: 0 auto;
 }
@@ -295,7 +309,9 @@
 
 .eq-board-stage-eval-mobile {
   display: block;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  min-width: 0;
+  width: 100%;
 }
 
 @media (min-width: 1024px) {
@@ -339,14 +355,9 @@
 
 .eq-scroll-pills {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: none;
-}
-
-.eq-scroll-pills::-webkit-scrollbar {
-  display: none;
+  padding-bottom: 2px;
 }
 
 .eq-wrap-pills {
@@ -387,17 +398,18 @@
   gap: 24px;
 }
 
-/* PWA Install Banner */
+/* PWA Install Banner (Calm elevated surface instead of competing dark block) */
 .eq-pwa-banner {
-  background: linear-gradient(135deg, var(--eq-forest-800), var(--eq-forest-700));
-  color: #ffffff;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 14px 18px;
+  padding: 12px 16px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  box-shadow: var(--shadow-md);
-  margin-bottom: 20px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 18px;
 }
